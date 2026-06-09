@@ -1,0 +1,95 @@
+.card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.card:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.selected {
+  border-color: #4a90d9;
+}
+
+.checkbox {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  accent-color: #4a90d9;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.thumbnail {
+  width: 100%;
+  height: 100px;
+  object-fit: cover;
+  display: block;
+  background: #eee;
+  flex-shrink: 0;
+}
+
+.broken {
+  width: 100%;
+  height: 100px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f0f0f0;
+  color: #999;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.info {
+  padding: 4px 6px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.size {
+  font-size: 11px;
+  color: #666;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extension {
+  font-size: 10px;
+  color: #999;
+  text-transform: uppercase;
+}
+
+.fileSize {
+  font-size: 10px;
+  color: #4a90d9;
+  font-weight: 600;
+  float: right;
+}
+
+.badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  background: #4a90d9;
+  color: #fff;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  opacity: 0.9;
+}

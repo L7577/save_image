@@ -1,0 +1,258 @@
+import type { ImageInfo, NetworkImagesResponse } from './types';
+
+// ================================================================
+// Injected scanner — runs in the page context via executeScript
+// ================================================================
+function scanPage(): ImageInfo[] {
+  const seen = new Set<string>();
+  const images: ImageInfo[] = [];
+
+  function resolveUrl(url: string, base: string): string {
+    try { return new URL(url, base).href; } catch { return ''; }
+  }
+
+  function getExtension(url: string): string {
+    try {
+      const p = new URL(url, 'http://x').pathname;
+      const ext = p.split('.').pop()?.toLowerCase() || '';
+      const v = ['jpg','jpeg','png','gif','webp','svg','bmp','ico','avif'];
+      return v.includes(ext) ? ext : 'jpg';
+    } catch { return 'jpg'; }
+  }
+
+  function getFilename(url: string): string {
+    try {
+      const parts = new URL(url, 'http://x').pathname.split('/');
+      return parts[parts.length - 1] || 'image';
+    } catch { return 'image'; }
+  }
+
+  function isImageUrl(url: string): boolean {
+    return /\.(jpg|jpeg|png|gif|webp|svg|bmp|ico|avif)(\?|#|@|!|$)/i.test(url)
+      || /\/img\//.test(url)
+      || /\/image(s)?\//.test(url);
+  }
+
+  /** Strip CDN processing markers to derive the original source URL */
+  function deriveSourceUrl(url: string): string {
+    let u = url;
+
+    // Bilibili / CDN: xxx.jpg@264w_264h_1e_1c.avif → xxx.jpg
+    // Everything before @ is the source URL with original extension
+    const atIdx = u.indexOf('@');
+    if (atIdx > 0) {
+      const after = u.substring(atIdx + 1);
+      // @ followed by numbers+letters typically is CDN processing
+      if (/^\d+w/.test(after) || /\.\w+/.test(after)) {
+        u = u.substring(0, atIdx);
+      }
+    }
+
+    // Weibo/Sina: xxx.jpg!small, xxx.jpg!200x200
+    u = u.replace(/!(small|thumb|medium|square|large|mw\d+|\d+x\d+)/i, '');
+
+    // Aliyun OSS: xxx.jpg?x-oss-process=image/resize,w_400
+    u = u.replace(/\?x-oss-process=image\/[^&]+/, '');
+    // Aliyun OSS style: xxx.jpg?x-oss-process=style/xxx
+    u = u.replace(/\?x-oss-process=style\/[^&]+/, '');
+
+    // Tencent COS: xxx.jpg?imageView2/1/w/400/h/300
+    u = u.replace(/\?imageView2\/[^&]+/, '');
+    // Tencent COS: xxx.jpg?imageMogr2/format/webp
+    u = u.replace(/\?imageMogr2\/[^&]+/, '');
+
+    // Generic CDN resize query params
+    try {
+      const pu = new URL(u);
+      const remove = ['w','width','h','height','q','quality','s','size','resize','fit','crop','dpr','format','fm'];
+      let changed = false;
+      for (const p of remove) {
+        if (pu.searchParams.has(p)) { pu.searchParams.delete(p); changed = true; }
+      }
+      if (changed && pu.searchParams.size === 0) u = u.split('?')[0];
+      else if (changed) u = pu.href;
+    } catch {}
+
+    // Size suffix: xxx_400x300.jpg → xxx.jpg
+    u = u.replace(/[_-]\d+x\d+(?=\.\w+($|\?|!|@))/i, '');
+
+    return u;
+  }
+
+  function addImage(url: string, w: number, h: number, src: ImageInfo['sourceType']): void {
+    const abs = resolveUrl(url, document.baseURI);
+    if (!abs || abs.startsWith('data:') || seen.has(abs)) return;
+    if (!isImageUrl(abs)) return;
+    seen.add(abs);
+    images.push({
+      url: abs, width: w, height: h,
+      extension: getExtension(abs), filename: getFilename(abs),
+      sourceType: src, fileSize: 0,
+    });
+  }
+
+  const base = document.baseURI;
+
+  // Phase 1: <img> + ancestor walk
+  document.querySelectorAll('img').forEach((img) => {
+    const srcsetUrls: string[] = [];
+    (img.getAttribute('srcset') || '').split(',').forEach((s) => {
+      const u = s.trim().split(/\s+/)[0];
+      if (u) srcsetUrls.push(resolveUrl(u, base));
+    });
+
+    const candidates: string[] = [];
+    const raw = img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
+    if (raw && !raw.startsWith('data:')) candidates.push(raw);
+    srcsetUrls.forEach((u) => candidates.push(u));
+
+    // data-* on img
+    for (let i = 0; i < img.attributes.length; i++) {
+      const nm = img.attributes[i].name;
+      const vl = img.attributes[i].value;
+      if (nm.startsWith('data-') && vl && /^https?:\/\//.test(vl) && isImageUrl(vl)) {
+        candidates.push(vl);
+      }
+    }
+
+    // Walk up ancestors (5 levels)
+    let el: Element | null = img.parentElement;
+    for (let lv = 0; lv < 5 && el; lv++) {
+      if (el.tagName === 'A') {
+        const href = el.getAttribute('href') || '';
+        if (/\.(jpg|jpeg|png|gif|webp|bmp)(\?|#|$)/i.test(href)) candidates.push(href);
+      }
+      for (let i = 0; i < el.attributes.length; i++) {
+        const nm = el.attributes[i].name;
+        const vl = el.attributes[i].value;
+        if (nm.startsWith('data-') && vl && isImageUrl(vl)) candidates.push(vl);
+      }
+      el = el.parentElement;
+    }
+
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    candidates.forEach((c) => {
+      const abs = resolveUrl(c, base);
+      if (abs) {
+        addImage(abs, w, h, 'img');
+        // Also add the derived source URL (strip CDN processing)
+        const derived = deriveSourceUrl(abs);
+        if (derived && derived !== abs) {
+          addImage(derived, 0, 0, 'derived');
+        }
+      }
+    });
+  });
+
+  // Phase 2: Global data-* scan on ALL elements
+  document.querySelectorAll('*').forEach((el) => {
+    for (let i = 0; i < el.attributes.length; i++) {
+      const nm = el.attributes[i].name;
+      const vl = el.attributes[i].value;
+      if (nm.startsWith('data-') && vl && isImageUrl(vl)) {
+        addImage(vl, 0, 0, 'lazy');
+      }
+    }
+  });
+
+  // Phase 3: <picture> sources
+  document.querySelectorAll('picture source').forEach((src) => {
+    (src.getAttribute('srcset') || '').split(',').forEach((s) => {
+      const u = s.trim().split(/\s+/)[0];
+      if (u) addImage(u, 0, 0, 'picture');
+    });
+  });
+
+  // Phase 4: CSS backgrounds
+  document.querySelectorAll('*').forEach((el) => {
+    const style = getComputedStyle(el as HTMLElement);
+    const bg = style.backgroundImage;
+    if (!bg || bg === 'none') return;
+    const m = bg.match(/url\(["']?([^"')]+)["']?\)/g);
+    if (!m) return;
+    m.forEach((match) => {
+      const inner = match.match(/url\(["']?([^"')]+)["']?\)/);
+      if (inner) addImage(inner[1], 0, 0, 'background');
+    });
+  });
+
+  // Phase 5: Meta tags
+  document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"]').forEach((meta) => {
+    const c = meta.getAttribute('content');
+    if (c) addImage(c, 0, 0, 'img');
+  });
+
+  // Phase 6: Script JSON — extract image URLs
+  const urlRx = /https?:\/\/[^"'\s<>]+\.(jpg|jpeg|png|gif|webp|svg|bmp)[^"'\s<>]*/gi;
+  document.querySelectorAll('script').forEach((s) => {
+    const t = s.textContent || '';
+    if (t.length > 200000) return;
+    const matches = t.match(urlRx);
+    if (matches) matches.forEach((u) => addImage(u, 0, 0, 'lazy'));
+  });
+
+  // Phase 7: Performance API
+  try {
+    const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+    for (const e of entries) {
+      if (isImageUrl(e.name) && !e.name.startsWith('data:')) addImage(e.name, 0, 0, 'img');
+    }
+  } catch (_) {}
+
+  return images;
+}
+
+// ================================================================
+// Popup-side functions
+// ================================================================
+
+/** Inject scanner into the active tab and return results */
+export function requestImageScan(): Promise<ImageInfo[]> {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+      const tabId = tabs[0]?.id;
+      if (!tabId) { reject(new Error('No active tab found')); return; }
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: scanPage,
+        });
+        resolve(results[0]?.result ?? []);
+      } catch (e) {
+        reject(new Error('无法扫描此页面，请刷新后重试'));
+      }
+    });
+  });
+}
+
+/** Query background service worker for network-captured images */
+export function fetchNetworkImages(tabId: number): Promise<ImageInfo[]> {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { type: 'GET_NETWORK_IMAGES', tabId },
+      (response: NetworkImagesResponse) => {
+        if (chrome.runtime.lastError || !response) { resolve([]); return; }
+        resolve((response.images || []).map((entry) => ({
+          url: entry.url,
+          width: 0, height: 0,
+          extension: (() => {
+            try {
+              const p = new URL(entry.url, 'http://x').pathname;
+              const ext = p.split('.').pop()?.toLowerCase() || '';
+              return ['jpg','jpeg','png','gif','webp','svg','bmp','ico'].includes(ext) ? ext : 'jpg';
+            } catch { return 'jpg'; }
+          })(),
+          filename: (() => {
+            try {
+              const parts = new URL(entry.url, 'http://x').pathname.split('/');
+              return parts[parts.length - 1] || 'image';
+            } catch { return 'image'; }
+          })(),
+          sourceType: 'network' as const,
+          fileSize: entry.size,
+        })));
+      }
+    );
+  });
+}

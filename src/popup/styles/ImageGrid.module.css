@@ -1,0 +1,10 @@
+.grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-auto-rows: 152px;
+  gap: 8px;
+  align-content: start;
+}
