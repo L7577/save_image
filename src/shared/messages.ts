@@ -309,7 +309,12 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
       // Bilibili playurl wraps data in .result sometimes
       const result = inner.result as any || inner;
       const bvid = location.pathname.split('/video/')[1]?.split(/[/?]/)[0] || '';
-      const cid = (inner as any).cid || result.cid || '';
+      // cid is embedded in page HTML as "cid":123456
+      let cid = (inner as any).cid || result.cid || '';
+      if (!cid) {
+        const m = document.documentElement.outerHTML.match(/"cid"\s*:\s*(\d+)/);
+        cid = m ? m[1] : '';
+      }
       console.log('[MediaDL] FLV attempt: bvid=', bvid, 'cid=', cid);
       if (bvid && cid) {
         const flvUrl = `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&fnval=1&qn=80&fourk=1`;
