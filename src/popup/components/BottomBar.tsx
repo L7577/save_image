@@ -14,7 +14,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   selectedCount, subDirectory, onSubDirectoryChange, onDownload, downloading, activeTab = 'image',
 }) => {
   const unit = activeTab === 'video' ? '个' : '张';
-  const label = activeTab === 'video' ? '📥 下载选中视频' : '📥 下载选中图片';
+  const label = activeTab === 'video' ? '📋 复制 yt-dlp 命令' : '📥 下载选中图片';
   return (
     <div className={styles.container}>
       <span className={styles.selectedCount}>已选 {selectedCount} {unit}</span>
