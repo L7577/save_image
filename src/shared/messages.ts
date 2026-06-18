@@ -268,62 +268,58 @@ function scanPageVideos(): VideoInfo[] {
   if (!/bilibili\.com/i.test(location.hostname)) return videos;
 
   const win = window as any;
-  // Read playurl data intercepted by content script (or from __playinfo__)
   const pi = win.__mediaDownloaderPlayinfo || win.__playinfo__;
-  if (!pi || !pi.data) return videos;
+  console.log('[MediaDL] playinfo:', pi ? `found (code=${pi.code})` : 'not found');
+
+  if (!pi || !pi.data) { console.log('[MediaDL] no data in playinfo'); return videos; }
 
   const inner = pi.data;
   const dash = inner.dash;
   const durl = inner.durl;
-  // Try multiple sources for title
-  let title = inner.title || '';
-  const dur = Math.round((inner.timelength || 0) / 1000);
 
+  // Title from playinfo or DOM
+  let title = inner.title || '';
   if (!title) {
     const m = document.querySelector('meta[property="og:title"]');
-    title = m ? (m.getAttribute('content') || '').trim().replace(/[\/\\:*?"<>|]/g, '_') : 'bilibili_video';
+    title = m ? (m.getAttribute('content') || '').trim().replace(/[/\\:*?"<>|]/g, '_') : 'bilibili_video';
   }
+  const dur = Math.round((inner.timelength || 0) / 1000);
+  const poster = (document.querySelector('meta[property="og:image"]') as HTMLMetaElement)?.content || '';
 
-  const m2 = document.querySelector('meta[property="og:image"]');
-  const poster = m2 ? m2.getAttribute('content') || '' : '';
+  console.log('[MediaDL] title:', title, 'duration:', dur + 's', 'durl:', !!durl, 'dash:', !!dash);
 
-  // FLV (durl) — single complete file, prefer this
+  // FLV (durl) — complete file, prefer this
   if (durl && durl.length) {
     for (const f of durl) {
-      // FIX: filter empty urls
       const u = f.url || '';
       if (!u) continue;
-      // FIX: check for quality property
-      const q = f.quality || f.id || '';
-      const size = f.size || f.filesize || 0;
+      const h = f.height || f.quality || '';
       videos.push({
-        url: u, filename: `${title} [${q}].flv`, extension: 'flv',
-        fileSize: size || 0, duration: dur, width: 0, height: 0, poster,
+        url: u, filename: `${title} [FLV ${h}].flv`, extension: 'flv',
+        fileSize: f.size || f.filesize || 0, duration: dur, width: 0, height: 0, poster,
       });
     }
+    console.log('[MediaDL] FLV entries:', videos.length);
     return videos;
   }
 
-  // DASH — pair video tracks with best audio
+  // DASH — one entry per quality, video+audio paired
   if (dash) {
     const dv = dash.video || [];
     const da = dash.audio || [];
-    // FIX: sort video tracks properly based on available property
-    dv.sort((a: any, b: any) => (b.id || b.bandwidth || 0) - (a.id || a.bandwidth || 0));
-    // Best audio: prefer 30280 (128k AAC) then highest bandwidth
-    const bestAudio = da.find((a: any) => a.id === 30280) || da.reduce((best: any, cur: any) =>
-      (cur.bandwidth || 0) > (best?.bandwidth || 0) ? cur : best, da[0]);
-
+    // Sort: highest resolution first
+    dv.sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
+    // Best audio: prefer 30280 (128k AAC)
+    const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
     const audioUrl = bestAudio ? bestAudio.baseUrl || '' : '';
 
     for (const vt of dv) {
       const vUrl = vt.baseUrl || '';
       if (!vUrl) continue;
       const codec = (vt.codecs || '').includes('av1') ? 'AV1' : (vt.codecs || '').includes('avc') ? 'H.264' : '';
-      const q = vt.id || '';
       const h = vt.height || 0;
       const fps = vt.frameRate || '';
-      const label = [codec, q + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
+      const label = [codec, h + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
       const vBr = vt.bandwidth || 0;
       const aBr = bestAudio?.bandwidth || 0;
       videos.push({
@@ -333,6 +329,7 @@ function scanPageVideos(): VideoInfo[] {
         duration: dur, width: vt.width || 0, height: h, poster,
       });
     }
+    console.log('[MediaDL] DASH entries:', videos.length);
   }
   return videos;
 }
