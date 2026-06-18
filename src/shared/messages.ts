@@ -164,10 +164,10 @@ function scanPage(): ImageInfo[] {
     });
   });
 
-  // Phase 4: CSS backgrounds
-  document.querySelectorAll('*').forEach((el) => {
-    const style = getComputedStyle(el as HTMLElement);
-    const bg = style.backgroundImage;
+  // Phase 4: inline style backgrounds only
+  // (getComputedStyle on all elements causes forced reflow per element → crash)
+  document.querySelectorAll('[style]').forEach((el) => {
+    const bg = (el as HTMLElement).style.backgroundImage;
     if (!bg || bg === 'none') return;
     const m = bg.match(/url\(["']?([^"')]+)["']?\)/g);
     if (!m) return;

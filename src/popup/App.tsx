@@ -32,31 +32,22 @@ const App: React.FC = () => {
   const [downloading, setDownloading] = useState(false);
   const [previewImage, setPreviewImage] = useState<ImageInfo | null>(null);
 
-  const subDirDefault = useMemo(() => {
-    if (images.length > 0) {
+  const [defaultDir, setDefaultDir] = useState('');
+  React.useEffect(() => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       try {
-        let hostname = new URL(images[0].url).hostname;
-        // Strip 'www.' prefix
-        hostname = hostname.replace(/^www\./, '');
-        // Split into parts: ['zhihu','com'] or ['images','unsplash','com']
+        const hostname = new URL(tabs[0]?.url || '').hostname.replace(/^www\./, '');
         const parts = hostname.split('.');
-        // Take the main site name:
-        // - 'example.com' (2 parts) → 'example'
-        // - 'images.unsplash.com' (3+ parts) → 'unsplash' (just before TLD)
-        const siteName = parts.length >= 3 ? parts[parts.length - 2] : parts[0];
-        return siteName;
-      } catch {
-        return '';
-      }
-    }
-    return '';
-  }, [images]);
+        setDefaultDir(parts.length >= 3 ? parts[parts.length - 2] : parts[0]);
+      } catch { setDefaultDir(''); }
+    });
+  }, []);
 
   React.useEffect(() => {
-    if (!subDirectory && subDirDefault) {
-      setSubDirectory(subDirDefault);
+    if (!subDirectory && defaultDir) {
+      setSubDirectory(defaultDir);
     }
-  }, [subDirDefault, subDirectory]);
+  }, [defaultDir, subDirectory]);
 
   const handleDownload = useCallback(async () => {
     const selectedImages = images.filter((img) => selectedIds.has(img.url));
@@ -66,16 +57,11 @@ const App: React.FC = () => {
     const dir = subDirectory.trim() || 'images';
 
     for (const img of selectedImages) {
+      // Subdirectory under default download folder: bilibili/xxx.jpg
       const filename = `${dir}/${img.filename}`;
-      try {
-        await chrome.downloads.download({
-          url: img.url,
-          filename,
-          saveAs: false,
-        });
-      } catch {
-        console.warn(`Failed to download: ${img.url}`);
-      }
+      // Route download through background SW — avoid popup-context crash
+      chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: img.url, filename });
+      await new Promise((r) => setTimeout(r, 200));
     }
 
     setDownloading(false);

@@ -45,6 +45,6 @@ export interface NetworkImageEntry {
 }
 
 /** Union type for all background messages */
-export type BgMessage = NetworkImagesRequest;
+export type BgMessage = NetworkImagesRequest | { type: 'DOWNLOAD_URL'; url: string };
 /** Union type for all content script messages */
 export type CsMessage = ScanRequest;

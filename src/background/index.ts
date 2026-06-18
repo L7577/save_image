@@ -29,10 +29,23 @@ chrome.webRequest.onCompleted.addListener(
 
 // --- Handle popup queries ---
 chrome.runtime.onMessage.addListener(
-  (msg: BgMessage, _sender, sendResponse: (r: NetworkImagesResponse) => void) => {
+  (msg, _sender, sendResponse) => {
     if (msg.type === 'GET_NETWORK_IMAGES') {
       const list = tabImages.get(msg.tabId) || [];
       sendResponse({ type: 'NETWORK_IMAGES', images: list });
+      return;
+    }
+    if (msg.type === 'DOWNLOAD_URL') {
+      const { url, filename } = msg as { type: string; url: string; filename?: string };
+      const opts: chrome.downloads.DownloadOptions = { url, saveAs: false };
+      if (filename) {
+        // Allow / for subdirectories, sanitize other invalid chars
+        opts.filename = filename.replace(/[\\:*?"<>|]/g, '_');
+      }
+      chrome.downloads.download(opts)
+        .then((id) => sendResponse({ ok: true, id }))
+        .catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
     }
   }
 );
