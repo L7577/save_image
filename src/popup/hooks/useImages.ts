@@ -35,7 +35,8 @@ interface UseImagesReturn {
   retry: () => void;
 }
 
-export function useImages(): UseImagesReturn {
+export function useImages(opts?: { enabled?: boolean }): UseImagesReturn {
+  const enabled = opts?.enabled ?? true;
   const [images, setImages] = useState<ImageInfo[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
@@ -88,8 +89,8 @@ export function useImages(): UseImagesReturn {
   }, []);
 
   useEffect(() => {
-    fetchImages();
-  }, [fetchImages]);
+    if (enabled) fetchImages(); else setLoading(false);
+  }, [fetchImages, enabled]);
 
   const sourceCount = useMemo(
     () => images.filter((img) => isSourceUrl(img.url) || img.sourceType === 'derived' || img.sourceType === 'network').length,

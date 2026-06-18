@@ -45,6 +45,22 @@ export interface NetworkImageEntry {
 }
 
 /** Union type for all background messages */
-export type BgMessage = NetworkImagesRequest | { type: 'DOWNLOAD_URL'; url: string };
+export type BgMessage = NetworkImagesRequest | { type: 'DOWNLOAD_URL'; url: string; filename?: string };
 /** Union type for all content script messages */
 export type CsMessage = ScanRequest;
+
+// ================================================================
+// Video types (independent from ImageInfo system)
+// ================================================================
+
+export interface VideoInfo {
+  url: string;
+  audioUrl?: string;
+  filename: string;
+  extension: string;
+  fileSize: number;
+  duration: number;
+  width: number;
+  height: number;
+  poster: string;
+}

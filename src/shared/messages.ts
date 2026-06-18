@@ -1,9 +1,11 @@
-import type { ImageInfo, NetworkImagesResponse } from './types';
+import type { ImageInfo, NetworkImagesResponse, VideoInfo } from './types';
 
 // ================================================================
 // Injected scanner — runs in the page context via executeScript
 // ================================================================
 function scanPage(): ImageInfo[] {
+  if (/bilibili\.com/i.test(location.hostname)) return [];
+
   const seen = new Set<string>();
   const images: ImageInfo[] = [];
 
@@ -254,5 +256,99 @@ export function fetchNetworkImages(tabId: number): Promise<ImageInfo[]> {
         })));
       }
     );
+  });
+}
+
+// ================================================================
+// Video scanner — Bilibili only, runs in MAIN world
+// ================================================================
+
+function scanPageVideos(): VideoInfo[] {
+  const videos: VideoInfo[] = [];
+  if (!/bilibili\.com/i.test(location.hostname)) return videos;
+
+  const win = window as any;
+  // Read playurl data intercepted by content script (or from __playinfo__)
+  const pi = win.__mediaDownloaderPlayinfo || win.__playinfo__;
+  if (!pi || !pi.data) return videos;
+
+  const inner = pi.data;
+  const dash = inner.dash;
+  const durl = inner.durl;
+  // Try multiple sources for title
+  let title = inner.title || '';
+  const dur = Math.round((inner.timelength || 0) / 1000);
+
+  if (!title) {
+    const m = document.querySelector('meta[property="og:title"]');
+    title = m ? (m.getAttribute('content') || '').trim().replace(/[\/\\:*?"<>|]/g, '_') : 'bilibili_video';
+  }
+
+  const m2 = document.querySelector('meta[property="og:image"]');
+  const poster = m2 ? m2.getAttribute('content') || '' : '';
+
+  // FLV (durl) — single complete file, prefer this
+  if (durl && durl.length) {
+    for (const f of durl) {
+      // FIX: filter empty urls
+      const u = f.url || '';
+      if (!u) continue;
+      // FIX: check for quality property
+      const q = f.quality || f.id || '';
+      const size = f.size || f.filesize || 0;
+      videos.push({
+        url: u, filename: `${title} [${q}].flv`, extension: 'flv',
+        fileSize: size || 0, duration: dur, width: 0, height: 0, poster,
+      });
+    }
+    return videos;
+  }
+
+  // DASH — pair video tracks with best audio
+  if (dash) {
+    const dv = dash.video || [];
+    const da = dash.audio || [];
+    // FIX: sort video tracks properly based on available property
+    dv.sort((a: any, b: any) => (b.id || b.bandwidth || 0) - (a.id || a.bandwidth || 0));
+    // Best audio: prefer 30280 (128k AAC) then highest bandwidth
+    const bestAudio = da.find((a: any) => a.id === 30280) || da.reduce((best: any, cur: any) =>
+      (cur.bandwidth || 0) > (best?.bandwidth || 0) ? cur : best, da[0]);
+
+    const audioUrl = bestAudio ? bestAudio.baseUrl || '' : '';
+
+    for (const vt of dv) {
+      const vUrl = vt.baseUrl || '';
+      if (!vUrl) continue;
+      const codec = (vt.codecs || '').includes('av1') ? 'AV1' : (vt.codecs || '').includes('avc') ? 'H.264' : '';
+      const q = vt.id || '';
+      const h = vt.height || 0;
+      const fps = vt.frameRate || '';
+      const label = [codec, q + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
+      const vBr = vt.bandwidth || 0;
+      const aBr = bestAudio?.bandwidth || 0;
+      videos.push({
+        url: vUrl, audioUrl: audioUrl || undefined,
+        filename: `${title} [${label}].m4s`,
+        extension: 'm4s', fileSize: Math.round((vBr + aBr) * (dur || 1) / 8),
+        duration: dur, width: vt.width || 0, height: h, poster,
+      });
+    }
+  }
+  return videos;
+}
+
+/** Inject video scanner into the active tab (MAIN world needed for __mediaDownloaderPlayinfo) */
+export function requestVideoScan(): Promise<VideoInfo[]> {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+      const tabId = tabs[0]?.id;
+      if (!tabId) { reject(new Error('No active tab')); return; }
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId }, func: scanPageVideos, world: 'MAIN',
+        });
+        resolve(results[0]?.result ?? []);
+      } catch { resolve([]); }
+    });
   });
 }

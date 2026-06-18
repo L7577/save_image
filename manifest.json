@@ -4,6 +4,11 @@
   "version": "1.0.0",
   "description": "Download images from the current page",
   "permissions": ["downloads", "activeTab", "scripting", "webRequest"],
+  "content_scripts": [{
+    "matches": ["*://*.bilibili.com/*"],
+    "js": ["src/content/index.ts"],
+    "run_at": "document_start"
+  }],
   "background": {
     "service_worker": "src/background/index.ts"
   },
