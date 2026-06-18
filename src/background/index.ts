@@ -37,14 +37,14 @@ chrome.runtime.onMessage.addListener(
     }
     if (msg.type === 'DOWNLOAD_URL') {
       const { url, filename } = msg as { type: string; url: string; filename?: string };
+      console.log('[BG] download:', filename, url?.slice(0, 80));
       const opts: chrome.downloads.DownloadOptions = { url, saveAs: false };
       if (filename) {
-        // Allow / for subdirectories, sanitize other invalid chars
         opts.filename = filename.replace(/[\\:*?"<>|]/g, '_');
       }
       chrome.downloads.download(opts)
-        .then((id) => sendResponse({ ok: true, id }))
-        .catch((e) => sendResponse({ ok: false, error: String(e) }));
+        .then((id) => { console.log('[BG] ok:', id); sendResponse({ ok: true, id }); })
+        .catch((e) => { console.error('[BG] err:', e); sendResponse({ ok: false, error: String(e) }); });
       return true;
     }
   }
