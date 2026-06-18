@@ -82,9 +82,16 @@ function scanPage(): ImageInfo[] {
   }
 
   function addImage(url: string, w: number, h: number, src: ImageInfo['sourceType']): void {
-    const abs = resolveUrl(url, document.baseURI);
-    if (!abs || abs.startsWith('data:') || seen.has(abs)) return;
+    let abs = resolveUrl(url, document.baseURI);
+    if (!abs || abs.startsWith('data:')) return;
     if (!isImageUrl(abs)) return;
+
+    // Derive source URL (strip CDN markers) — use as primary URL
+    const derived = deriveSourceUrl(abs);
+    if (derived && derived !== abs) abs = derived;
+
+    // Deduplicate: one image = one entry
+    if (seen.has(abs)) return;
     seen.add(abs);
     images.push({
       url: abs, width: w, height: h,
@@ -138,11 +145,6 @@ function scanPage(): ImageInfo[] {
       const abs = resolveUrl(c, base);
       if (abs) {
         addImage(abs, w, h, 'img');
-        // Also add the derived source URL (strip CDN processing)
-        const derived = deriveSourceUrl(abs);
-        if (derived && derived !== abs) {
-          addImage(derived, 0, 0, 'derived');
-        }
       }
     });
   });
@@ -303,13 +305,11 @@ function scanPageVideos(): VideoInfo[] {
     return videos;
   }
 
-  // DASH — one entry per quality, video+audio paired
+  // DASH — show all available qualities (single-select, not multi-download)
   if (dash) {
-    const dv = dash.video || [];
-    const da = dash.audio || [];
-    // Sort: highest resolution first
+    const dv = (dash.video || []) as any[];
+    const da = (dash.audio || []) as any[];
     dv.sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
-    // Best audio: prefer 30280 (128k AAC)
     const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
     const audioUrl = bestAudio ? bestAudio.baseUrl || '' : '';
 

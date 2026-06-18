@@ -1,21 +1,19 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { VideoInfo } from '../../shared/types';
 import { requestVideoScan } from '../../shared/messages';
 
 interface UseVideosReturn {
   videos: VideoInfo[];
-  selectedIds: Set<string>;
+  selectedUrl: string | null;
   loading: boolean;
   error: string | null;
-  toggleVideo: (url: string) => void;
-  selectAll: () => void;
-  deselectAll: () => void;
+  selectVideo: (url: string) => void;
   retry: () => void;
 }
 
 export function useVideos(): UseVideosReturn {
   const [videos, setVideos] = useState<VideoInfo[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedUrl, setSelectedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,6 +24,8 @@ export function useVideos(): UseVideosReturn {
       const domVideos = await requestVideoScan();
       domVideos.sort((a, b) => b.fileSize - a.fileSize);
       setVideos(domVideos);
+      // Auto-select first (highest quality)
+      if (domVideos.length > 0) setSelectedUrl(domVideos[0].url);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to scan videos');
     } finally {
@@ -35,21 +35,9 @@ export function useVideos(): UseVideosReturn {
 
   useEffect(() => { fetchVideos(); }, [fetchVideos]);
 
-  const toggleVideo = useCallback((url: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      next.has(url) ? next.delete(url) : next.add(url);
-      return next;
-    });
+  const selectVideo = useCallback((url: string) => {
+    setSelectedUrl((prev) => prev === url ? null : url);
   }, []);
 
-  const selectAll = useCallback(() => {
-    setSelectedIds(new Set(videos.map((v) => v.url)));
-  }, [videos]);
-
-  const deselectAll = useCallback(() => {
-    setSelectedIds(new Set());
-  }, []);
-
-  return { videos, selectedIds, loading, error, toggleVideo, selectAll, deselectAll, retry: fetchVideos };
+  return { videos, selectedUrl, loading, error, selectVideo, retry: fetchVideos };
 }

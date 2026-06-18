@@ -45,26 +45,30 @@ const App: React.FC = () => {
   }, [activeTab]);
 
   const handleDownload = useCallback(() => {
-    const selected = activeTab === 'image'
-      ? imageCtx.images.filter((img) => imageCtx.selectedIds.has(img.url))
-      : videoCtx.videos.filter((v) => videoCtx.selectedIds.has(v.url));
-    if (selected.length === 0) return;
-
     setDownloading(true);
     const dir = subDirectory.trim() || 'downloads';
 
-    for (const item of selected) {
-      const filename = `${dir}/${(item as any).filename}`;
-      // Download main URL
-      chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: item.url, filename });
-      // Download audio track if DASH
-      if ((item as any).audioUrl) {
-        const audioName = filename.replace(/\.\w+$/, '.m4a');
-        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: (item as any).audioUrl, filename: audioName });
+    if (activeTab === 'image') {
+      // Images: batch download all selected
+      const sel = imageCtx.images.filter((img) => imageCtx.selectedIds.has(img.url));
+      for (const img of sel) {
+        const f = `${dir}/${img.filename}`;
+        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: img.url, filename: f });
+      }
+    } else {
+      // Video: single quality download
+      const sel = videoCtx.videos.find((v) => v.url === videoCtx.selectedUrl);
+      if (sel) {
+        const f = `${dir}/${sel.filename}`;
+        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.url, filename: f });
+        if (sel.audioUrl) {
+          const af = f.replace(/\.\w+$/, '.m4a');
+          chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.audioUrl, filename: af });
+        }
       }
     }
     setTimeout(() => setDownloading(false), 500);
-  }, [activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedIds, subDirectory]);
+  }, [activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedUrl, subDirectory]);
 
   if ('loading' in ctx && ctx.loading) {
     return <EmptyState type="empty" message="正在扫描..." />;
@@ -97,19 +101,19 @@ const App: React.FC = () => {
         showSourceOnly={activeTab === 'image' ? (imageCtx as any).showSourceOnly : undefined}
         onShowSourceOnlyChange={activeTab === 'image' ? (imageCtx as any).setShowSourceOnly : undefined}
         sourceCount={activeTab === 'image' ? (imageCtx as any).sourceCount : undefined}
-        onSelectAll={activeTab === 'image' ? imageCtx.selectAll : videoCtx.selectAll}
-        onDeselectAll={activeTab === 'image' ? imageCtx.deselectAll : videoCtx.deselectAll}
-        totalCount={items.length} selectedCount={selIds.size}
+        onSelectAll={activeTab === 'image' ? imageCtx.selectAll : () => {}}
+        onDeselectAll={activeTab === 'image' ? imageCtx.deselectAll : () => {}}
+        totalCount={items.length} selectedCount={activeTab === 'image' ? selIds.size : (videoCtx.selectedUrl ? 1 : 0)}
       />
       {activeTab === 'image' ? (
         <ImageGrid images={(imageCtx as any).filteredImages} selectedIds={imageCtx.selectedIds}
           onToggle={imageCtx.toggleImage} onPreview={setPreviewImage} />
       ) : (
-        <VideoList videos={videoCtx.videos} selectedIds={videoCtx.selectedIds}
-          onToggle={videoCtx.toggleVideo} onSelectAll={videoCtx.selectAll} />
+        <VideoList videos={videoCtx.videos} selectedUrl={videoCtx.selectedUrl}
+          onSelect={videoCtx.selectVideo} />
       )}
       {previewImage && <ImagePreview image={previewImage} onClose={() => setPreviewImage(null)} />}
-      <BottomBar selectedCount={selIds.size} subDirectory={subDirectory} onSubDirectoryChange={setSubDirectory}
+      <BottomBar selectedCount={activeTab === 'image' ? selIds.size : (videoCtx.selectedUrl ? 1 : 0)} subDirectory={subDirectory} onSubDirectoryChange={setSubDirectory}
         onDownload={handleDownload} downloading={downloading} activeTab={activeTab} />
     </>
   );
