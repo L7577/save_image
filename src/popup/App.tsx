@@ -45,30 +45,26 @@ const App: React.FC = () => {
   }, [activeTab]);
 
   const handleDownload = useCallback(() => {
+    if (downloading) return;
     setDownloading(true);
     const dir = subDirectory.trim() || 'downloads';
 
     if (activeTab === 'image') {
-      // Images: batch download all selected
       const sel = imageCtx.images.filter((img) => imageCtx.selectedIds.has(img.url));
       for (const img of sel) {
-        const f = `${dir}/${img.filename}`;
-        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: img.url, filename: f });
+        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: img.url, filename: `${dir}/${img.filename}` });
       }
     } else {
-      // Video: single quality download
       const sel = videoCtx.videos.find((v) => v.url === videoCtx.selectedUrl);
       if (sel) {
-        const f = `${dir}/${sel.filename}`;
-        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.url, filename: f });
+        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.url, filename: `${dir}/${sel.filename}` });
         if (sel.audioUrl) {
-          const af = f.replace(/\.\w+$/, '.m4a');
-          chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.audioUrl, filename: af });
+          chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.audioUrl, filename: `${dir}/${sel.filename.replace(/\.\w+$/, '.m4a')}` });
         }
       }
     }
-    setTimeout(() => setDownloading(false), 500);
-  }, [activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedUrl, subDirectory]);
+    setTimeout(() => setDownloading(false), 1000);
+  }, [downloading, activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedUrl, subDirectory]);
 
   if ('loading' in ctx && ctx.loading) {
     return <EmptyState type="empty" message="正在扫描..." />;
