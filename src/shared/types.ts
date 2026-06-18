@@ -56,6 +56,8 @@ export type CsMessage = ScanRequest;
 export interface VideoInfo {
   url: string;
   audioUrl?: string;
+  /** FLV: all segment URLs to download and concatenate */
+  segments?: string[];
   filename: string;
   extension: string;
   fileSize: number;

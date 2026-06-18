@@ -57,9 +57,18 @@ const App: React.FC = () => {
     } else {
       const sel = videoCtx.videos.find((v) => v.url === videoCtx.selectedUrl);
       if (sel) {
-        chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.url, filename: `${dir}/${sel.filename}` });
-        if (sel.audioUrl) {
-          chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.audioUrl, filename: `${dir}/${sel.filename.replace(/\.\w+$/, '.m4a')}` });
+        if (sel.segments && sel.segments.length > 0) {
+          // FLV: download all segments (numbered for merge order)
+          sel.segments.forEach((segUrl: string, i: number) => {
+            const n = String(i + 1).padStart(3, '0');
+            chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: segUrl, filename: `${dir}/${sel.filename.replace('.flv', `_${n}.flv`)}` });
+          });
+        } else {
+          // DASH or single URL: download video track
+          chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.url, filename: `${dir}/${sel.filename}` });
+          if (sel.audioUrl) {
+            chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: sel.audioUrl, filename: `${dir}/${sel.filename.replace(/\.\w+$/, '.m4a')}` });
+          }
         }
       }
     }

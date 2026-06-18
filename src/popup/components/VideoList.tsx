@@ -53,7 +53,7 @@ export const VideoList: React.FC<VideoListProps> = ({ videos, selectedUrl, onSel
                 {v.fileSize > 0 ? ` · ${formatSize(v.fileSize)}` : ''}
               </div>
             </div>
-            {v.audioUrl ? <span style={S.badge}>需合并</span> : <span style={S.badge}>完整</span>}
+            {v.segments ? <span style={S.badge}>{v.segments.length}段需拼</span> : v.audioUrl ? <span style={S.badge}>需合并</span> : <span style={S.badge}>直接</span>}
           </div>
         );
       })}

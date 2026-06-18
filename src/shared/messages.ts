@@ -271,112 +271,86 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
 
   const win = window as any;
   const pi = win.__mediaDownloaderPlayinfo || win.__playinfo__;
-  console.log('[MediaDL] playinfo:', pi ? `found (code=${pi.code})` : 'not found');
-  if (!pi || !pi.data) { console.log('[MediaDL] no data in playinfo'); return videos; }
+  console.log('[MediaDL] playinfo:', pi ? `code=${pi.code}` : 'not found');
+  if (!pi?.data) return videos;
 
   const inner = pi.data;
-  // Bilibili sometimes wraps in .result
-  const result = (inner as any).result as any || inner;
+  const result = (inner as any).result || inner;
   const dash = inner.dash || result.dash;
   const durl = inner.durl || result.durl;
 
   let title = inner.title || '';
   if (!title) {
     const m = document.querySelector('meta[property="og:title"]');
-    title = m ? (m.getAttribute('content') || '').trim().replace(/[/\\:*?"<>|]/g, '_') : 'bilibili_video';
+    title = (m?.getAttribute('content') || 'bilibili_video').replace(/[/\\:*?"<>|]/g, '_').trim();
   }
-  const dur = Math.round((inner.timelength || 0) / 1000);
+  const dur = Math.round((inner.timelength || result.timelength || 0) / 1000);
   const poster = (document.querySelector('meta[property="og:image"]') as HTMLMetaElement)?.content || '';
-  console.log('[MediaDL] title:', title, 'duration:', dur + 's');
 
-  // Try to get FLV (durl) from the playinfo response first
-  if (durl && durl.length) {
-    for (const f of durl) {
-      const u = f.url || '';
-      if (!u) continue;
-      videos.push({
-        url: u, filename: `${title} [FLV].flv`, extension: 'flv',
-        fileSize: f.size || f.filesize || 0, duration: dur, width: 0, height: 0, poster,
-      });
-    }
-    console.log('[MediaDL] FLV from playinfo:', videos.length);
-    if (videos.length > 0) return videos;
-  }
-
-  // Try to fetch FLV separately using page context (proper Referer/Cookie)
-  if (!durl || !durl.length) {
-    try {
-      // Bilibili playurl wraps data in .result sometimes
-      const result = inner.result as any || inner;
-      const bvid = location.pathname.split('/video/')[1]?.split(/[/?]/)[0] || '';
-      let cid = (inner as any).cid || result.cid || '';
-      // Try window.__INITIAL_STATE__ (MAIN world has access)
-      if (!cid) {
-        try {
-          const st = (window as any).__INITIAL_STATE__;
-          cid = st?.videoData?.cid || st?.cid || '';
-        } catch {}
-      }
-      // Last resort: regex from HTML
-      if (!cid) {
-        const m = document.documentElement.outerHTML.match(/"cid"\s*:?\s*(\d+)/);
-        cid = m ? m[1] : '';
-      }
-      console.log('[MediaDL] FLV attempt: bvid=', bvid, 'cid=', cid);
-      if (bvid && cid) {
-        const flvUrl = `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&fnval=1&qn=80&fourk=1`;
-        console.log('[MediaDL] trying FLV API...');
-        const resp = await fetch(flvUrl, { credentials: 'include' });
-        const json = await resp.json() as any;
-        console.log('[MediaDL] FLV response code:', json?.code);
-        const flvData = json?.data?.durl;
-        if (flvData && flvData.length) {
-          for (const f of flvData) {
-            const u = f.url || '';
-            if (!u) continue;
-            videos.push({
-              url: u, filename: `${title} [FLV].flv`, extension: 'flv',
-              fileSize: f.size || 0, duration: dur, width: 0, height: 0, poster,
-            });
-          }
-          console.log('[MediaDL] FLV from API:', videos.length);
-          if (videos.length > 0) return videos;
-        } else {
-          console.log('[MediaDL] FLV API returned no durl, code:', json?.code);
-        }
-      } else {
-        console.log('[MediaDL] FLV skipped: missing bvid or cid');
-      }
-    } catch (e) { console.log('[MediaDL] FLV API failed:', e); }
-  }
-
-  // Fallback: DASH with clear labeling that merging is needed
+  // ================================================================
+  // DASH: one COMPLETE file per track (video.m4s + audio.m4a)
+  // Show each quality as a paired entry (video+audio)
+  // ================================================================
   if (dash) {
     const dv = (dash.video || []) as any[];
     const da = (dash.audio || []) as any[];
-    dv.sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
-    // Best audio
-    const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
-    const audioUrl = bestAudio ? bestAudio.baseUrl || '' : '';
+    if (dv.length > 0) {
+      dv.sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
+      const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
+      const audUrl: string = bestAudio?.baseUrl || '';
 
-    for (const vt of dv) {
-      const vUrl = vt.baseUrl || '';
-      if (!vUrl) continue;
-      const codec = (vt.codecs || '').includes('av1') ? 'AV1' : (vt.codecs || '').includes('avc') ? 'H.264' : '';
-      const h = vt.height || 0;
-      const fps = vt.frameRate || '';
-      const label = [codec, h + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
-      const vBr = vt.bandwidth || 0;
-      const aBr = bestAudio?.bandwidth || 0;
-      videos.push({
-        url: vUrl, audioUrl: audioUrl || undefined,
-        filename: `${title} [${label} 视频轨+音频轨].mp4`,
-        extension: 'mp4', fileSize: Math.round((vBr + aBr) * (dur || 1) / 8),
-        duration: dur, width: vt.width || 0, height: h, poster,
-      });
+      for (const vt of dv) {
+        const vUrl: string = vt.baseUrl || '';
+        if (!vUrl) continue;
+        const codec = (vt.codecs || '').includes('av1') ? 'AV1' : (vt.codecs || '').includes('avc') ? 'H.264' : '';
+        const h = vt.height || 0;
+        const fps = vt.frameRate || '';
+        const label = [codec, h + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
+        const vBr = vt.bandwidth || 0;
+        const aBr = bestAudio?.bandwidth || 0;
+
+        videos.push({
+          url: vUrl, audioUrl: audUrl || undefined,
+          filename: `${title} [${label}].mp4`,
+          extension: 'mp4',
+          fileSize: Math.round((vBr + aBr) * (dur || 1) / 8),
+          duration: dur, width: vt.width || 0, height: h, poster,
+          // Store segment list for FLV backing
+          segments: undefined,
+        });
+      }
+      console.log('[MediaDL] DASH:', videos.length, 'qualities');
+      return videos;
     }
-    console.log('[MediaDL] DASH fallback entries:', videos.length);
   }
+
+  // ================================================================
+  // FLV (durl): each quality = MULTIPLE segments
+  // Collect all segment URLs → download all → cat *.flv > output
+  // ================================================================
+  if (durl && durl.length) {
+    const segmentUrls: string[] = [];
+    let totalSize = 0;
+    for (const seg of durl) {
+      const u = seg.url || '';
+      if (u) { segmentUrls.push(u); totalSize += (seg.size || 0); }
+    }
+    if (segmentUrls.length > 0) {
+      // Store first segment as url, all segments in segments[]
+      videos.push({
+        url: segmentUrls[0],
+        filename: `${title} [FLV].flv`,
+        extension: 'flv',
+        fileSize: totalSize,
+        duration: dur, width: 0, height: 0, poster,
+        segments: segmentUrls,
+        audioUrl: undefined,
+      });
+      console.log('[MediaDL] FLV: 1 quality,', segmentUrls.length, 'segments');
+      return videos;
+    }
+  }
+
   return videos;
 }
 
