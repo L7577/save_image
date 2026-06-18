@@ -275,8 +275,10 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
   if (!pi || !pi.data) { console.log('[MediaDL] no data in playinfo'); return videos; }
 
   const inner = pi.data;
-  const dash = inner.dash;
-  const durl = inner.durl;
+  // Bilibili sometimes wraps in .result
+  const result = (inner as any).result as any || inner;
+  const dash = inner.dash || result.dash;
+  const durl = inner.durl || result.durl;
 
   let title = inner.title || '';
   if (!title) {
@@ -304,14 +306,17 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
   // Try to fetch FLV separately using page context (proper Referer/Cookie)
   if (!durl || !durl.length) {
     try {
-      // Extract cid from playinfo; bvid from URL or __INITIAL_STATE__
+      // Bilibili playurl wraps data in .result sometimes
+      const result = inner.result as any || inner;
       const bvid = location.pathname.split('/video/')[1]?.split(/[/?]/)[0] || '';
-      const cid = inner.cid || '';
+      const cid = (inner as any).cid || result.cid || '';
+      console.log('[MediaDL] FLV attempt: bvid=', bvid, 'cid=', cid);
       if (bvid && cid) {
         const flvUrl = `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&fnval=1&qn=80&fourk=1`;
         console.log('[MediaDL] trying FLV API...');
         const resp = await fetch(flvUrl, { credentials: 'include' });
         const json = await resp.json() as any;
+        console.log('[MediaDL] FLV response code:', json?.code);
         const flvData = json?.data?.durl;
         if (flvData && flvData.length) {
           for (const f of flvData) {
@@ -324,7 +329,11 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
           }
           console.log('[MediaDL] FLV from API:', videos.length);
           if (videos.length > 0) return videos;
+        } else {
+          console.log('[MediaDL] FLV API returned no durl, code:', json?.code);
         }
+      } else {
+        console.log('[MediaDL] FLV skipped: missing bvid or cid');
       }
     } catch (e) { console.log('[MediaDL] FLV API failed:', e); }
   }
