@@ -310,12 +310,17 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
       const result = inner.result as any || inner;
       const bvid = location.pathname.split('/video/')[1]?.split(/[/?]/)[0] || '';
       let cid = (inner as any).cid || result.cid || '';
-      // cid is in __INITIAL_STATE__ embedded in the page HTML
+      // Try window.__INITIAL_STATE__ (MAIN world has access)
       if (!cid) {
-        for (const s of document.querySelectorAll('script:not([src])')) {
-          const m = (s.textContent || '').match(/"cid"\s*:\s*(\d+)/);
-          if (m) { cid = m[1]; break; }
-        }
+        try {
+          const st = (window as any).__INITIAL_STATE__;
+          cid = st?.videoData?.cid || st?.cid || '';
+        } catch {}
+      }
+      // Last resort: regex from HTML
+      if (!cid) {
+        const m = document.documentElement.outerHTML.match(/"cid"\s*:?\s*(\d+)/);
+        cid = m ? m[1] : '';
       }
       console.log('[MediaDL] FLV attempt: bvid=', bvid, 'cid=', cid);
       if (bvid && cid) {
