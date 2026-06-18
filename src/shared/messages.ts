@@ -309,11 +309,13 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
       // Bilibili playurl wraps data in .result sometimes
       const result = inner.result as any || inner;
       const bvid = location.pathname.split('/video/')[1]?.split(/[/?]/)[0] || '';
-      // cid is embedded in page HTML as "cid":123456
       let cid = (inner as any).cid || result.cid || '';
+      // cid is in __INITIAL_STATE__ embedded in the page HTML
       if (!cid) {
-        const m = document.documentElement.outerHTML.match(/"cid"\s*:\s*(\d+)/);
-        cid = m ? m[1] : '';
+        for (const s of document.querySelectorAll('script:not([src])')) {
+          const m = (s.textContent || '').match(/"cid"\s*:\s*(\d+)/);
+          if (m) { cid = m[1]; break; }
+        }
       }
       console.log('[MediaDL] FLV attempt: bvid=', bvid, 'cid=', cid);
       if (bvid && cid) {
