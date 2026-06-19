@@ -115,10 +115,14 @@ function remapTrackIds(buffer: ArrayBuffer, oldId: number, newId: number): Array
       const box = readBoxHeader(view, offset);
       if (!box || box.offset + box.size > end) break;
       const dataOff = box.offset + box.headerSize;
-      const isTkhd = box.type === 'tkhd';
-      const isTrex = box.type === 'trex';
-      const isTfhd = box.type === 'tfhd';
-      if (isTkhd || isTrex || isTfhd) {
+      if (box.type === 'tkhd') {
+        // tkhd: version(1)+flags(3)+creation_time(4/8)+modification_time(4/8)+track_ID(4)
+        const ver = view.getUint8(dataOff);
+        const idOff = dataOff + 4 + (ver === 1 ? 16 : 8);
+        if (readU32(view, idOff) === oldId) {
+          writer.setUint32(idOff, newId, false);
+        }
+      } else if (box.type === 'trex' || box.type === 'tfhd') {
         const idOff = dataOff + 4;
         if (readU32(view, idOff) === oldId) {
           writer.setUint32(idOff, newId, false);

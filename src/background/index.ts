@@ -69,8 +69,9 @@ function injectedDownloadAndMux(videoInfo: {
     function walk(start: number, size: number) {
       let o=start; const end=start+size;
       while (o+8<=end) { const b=rdBox(view,o); if(!b||b.offset+b.size>end) break;
-        const dOff=b.offset+b.headerSize; const isT=b.type==='tkhd'||b.type==='trex'||b.type==='tfhd';
-        if (isT&&rdU32(view,dOff+4)===oldId) w.setUint32(dOff+4,newId,false);
+        const dOff=b.offset+b.headerSize;
+        if(b.type==='tkhd'){const ver=view.getUint8(dOff);const idOff=dOff+4+(ver===1?16:8);if(rdU32(view,idOff)===oldId) w.setUint32(idOff,newId,false);}
+        else if(b.type==='trex'||b.type==='tfhd'){if(rdU32(view,dOff+4)===oldId) w.setUint32(dOff+4,newId,false);}
         if (['moov','trak','mdia','minf','stbl','mvex','moof','traf'].includes(b.type)) walk(b.offset+b.headerSize,b.size-b.headerSize);
         o=b.offset+b.size; }
     }
