@@ -27,14 +27,22 @@ chrome.webRequest.onCompleted.addListener(
   ['responseHeaders']
 );
 
+// --- Helpers ---
+function isSimpleMp4(info: { segments?: string[]; audioUrl?: string }): boolean {
+  return (!info.segments || info.segments.length === 0) && !info.audioUrl;
+}
+
 // --- Handle popup queries ---
 chrome.runtime.onMessage.addListener(
   (msg, _sender, sendResponse) => {
+    // --- Network image query ---
     if (msg.type === 'GET_NETWORK_IMAGES') {
       const list = tabImages.get(msg.tabId) || [];
       sendResponse({ type: 'NETWORK_IMAGES', images: list });
       return;
     }
+
+    // --- Image download ---
     if (msg.type === 'DOWNLOAD_URL') {
       const { url, filename } = msg as { type: string; url: string; filename?: string };
       console.log('[BG] download:', filename, url?.slice(0, 80));
@@ -46,6 +54,92 @@ chrome.runtime.onMessage.addListener(
         .then((id) => { console.log('[BG] ok:', id); sendResponse({ ok: true, id }); })
         .catch((e) => { console.error('[BG] err:', e); sendResponse({ ok: false, error: String(e) }); });
       return true;
+    }
+
+    // --- Video download initiation ---
+    if (msg.type === 'DOWNLOAD_VIDEO') {
+      const { videoInfo, filename } = msg as { type: string; videoInfo: any; filename: string };
+      console.log('[BG] DOWNLOAD_VIDEO:', filename);
+
+      if (isSimpleMp4(videoInfo)) {
+        const opts: chrome.downloads.DownloadOptions = {
+          url: videoInfo.url,
+          filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+          saveAs: false,
+        };
+        chrome.downloads.download(opts)
+          .then((id) => {
+            console.log('[BG] video download ok:', id);
+            sendResponse({ ok: true, status: 'complete' });
+          })
+          .catch((e) => {
+            console.error('[BG] video download err:', e);
+            sendResponse({ ok: false, error: String(e) });
+          });
+      } else {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const tabId = tabs[0]?.id;
+          if (!tabId) {
+            sendResponse({ ok: false, error: 'No active tab' });
+            return;
+          }
+          chrome.tabs.sendMessage(tabId, {
+            type: 'DO_DOWNLOAD_MUX',
+            videoInfo: {
+              url: videoInfo.url,
+              audioUrl: videoInfo.audioUrl,
+              segments: videoInfo.segments,
+              filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+              extension: videoInfo.extension,
+            },
+          }, (resp) => {
+            if (chrome.runtime.lastError) {
+              console.error('[BG] sendMessage err:', chrome.runtime.lastError.message);
+              sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+            } else {
+              sendResponse({ ok: true, status: 'downloading' });
+            }
+          });
+        });
+      }
+      return true;
+    }
+
+    // --- Video data from content script (DASH/FLV result) ---
+    if (msg.type === 'DOWNLOAD_VIDEO_DATA') {
+      const { data, filename, mimeType } = msg as { type: string; data: number[]; filename: string; mimeType: string };
+      console.log('[BG] DOWNLOAD_VIDEO_DATA:', filename, `(${(data.length / 1048576).toFixed(1)}MB)`);
+
+      try {
+        const uint8 = new Uint8Array(data);
+        const blob = new Blob([uint8], { type: mimeType });
+        const blobUrl = URL.createObjectURL(blob);
+
+        chrome.downloads.download({ url: blobUrl, filename, saveAs: false }, (downloadId) => {
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+
+          if (chrome.runtime.lastError) {
+            console.error('[BG] blob download err:', chrome.runtime.lastError.message);
+            chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
+          } else {
+            console.log('[BG] blob download ok:', downloadId);
+            chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' }).catch(() => {});
+          }
+        });
+        sendResponse({ ok: true });
+      } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        console.error('[BG] blob create err:', errMsg);
+        chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: errMsg }).catch(() => {});
+        sendResponse({ ok: false, error: errMsg });
+      }
+      return true;
+    }
+
+    // --- Video status relay (from content script or internal) ---
+    if (msg.type === 'VIDEO_STATUS') {
+      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: (msg as any).status, error: (msg as any).error }).catch(() => {});
+      return;
     }
   }
 );
