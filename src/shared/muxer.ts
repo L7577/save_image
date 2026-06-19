@@ -26,27 +26,28 @@ export function muxDash(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayBuff
   const vFile = createFile();
   const aFile = createFile();
 
-  let vReady = false, aReady = false;
-  vFile.onReady = () => { vReady = true; };
-  aFile.onReady = () => { aReady = true; };
-
   vFile.appendBuffer(videoBuf as any);
   vFile.flush();
   aFile.appendBuffer(audioBuf as any);
   aFile.flush();
 
-  if (!vReady || !aReady) {
-    throw new Error('mp4box failed to parse m4s files');
+  // onReady may be async; check moov directly
+  if (!(vFile as any).moov || !(aFile as any).moov) {
+    throw new Error('mp4box failed to parse m4s files: vMoov=' + !!(vFile as any).moov + ' aMoov=' + !!(aFile as any).moov);
   }
 
   // --- Phase 2: Find key boxes ---
-  const vFtypBox = vFile.boxes.find((b: any) => b.type === 'ftyp');
+  console.log('[muxer] vFile.boxes:', (vFile as any).boxes?.map((b: any) => b.type).join(','));
+  console.log('[muxer] aFile.boxes:', (aFile as any).boxes?.map((b: any) => b.type).join(','));
+  console.log('[muxer] vFile.moov:', !!(vFile as any).moov, 'aFile.moov:', !!(aFile as any).moov);
+
+  const vFtypBox = (vFile as any).boxes.find((b: any) => b.type === 'ftyp');
   if (!vFtypBox) throw new Error('Video m4s: missing ftyp');
 
-  const vMoov = vFile.moov;
+  const vMoov = (vFile as any).moov;
   if (!vMoov) throw new Error('Video m4s: missing moov');
 
-  const aMoov = aFile.moov;
+  const aMoov = (aFile as any).moov;
   if (!aMoov) throw new Error('Audio m4s: missing moov');
 
   // Find trak boxes

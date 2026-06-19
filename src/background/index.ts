@@ -32,6 +32,47 @@ function isSimpleMp4(info: { segments?: string[]; audioUrl?: string }): boolean 
   return (!info.segments || info.segments.length === 0) && !info.audioUrl;
 }
 
+/**
+ * ISOLATED world fallback: downloads video+audio as two separate playable files.
+ * Self-contained — no external imports needed for serialization.
+ */
+function fallbackDownloadDash(videoInfo: {
+  url: string; audioUrl: string; filename: string; extension: string;
+}, referer: string): void {
+  const S = chrome.runtime.sendMessage.bind(chrome.runtime);
+  const baseFn = videoInfo.filename.replace(/\.mp4$/i, '');
+  const ctrl = new AbortController();
+
+  S({ type: 'VIDEO_STATUS', status: 'downloading' });
+
+  (async () => {
+    try {
+      const t = setTimeout(() => ctrl.abort(), 60000);
+      const vr = await fetch(videoInfo.url, { signal: ctrl.signal, headers: { Referer: referer } });
+      clearTimeout(t);
+      if (!vr.ok) throw new Error('Video fetch: HTTP ' + vr.status);
+      const vBlob = new Blob([await vr.arrayBuffer()], { type: 'video/mp4' });
+      const vUrl = URL.createObjectURL(vBlob);
+      S({ type: 'VIDEO_BLOB_URL', blobUrl: vUrl, filename: baseFn + ' [video].mp4' });
+      setTimeout(() => URL.revokeObjectURL(vUrl), 120000);
+
+      const t2 = setTimeout(() => ctrl.abort(), 60000);
+      const ar = await fetch(videoInfo.audioUrl, { signal: ctrl.signal, headers: { Referer: referer } });
+      clearTimeout(t2);
+      if (!ar.ok) throw new Error('Audio fetch: HTTP ' + ar.status);
+      const aBlob = new Blob([await ar.arrayBuffer()], { type: 'audio/mp4' });
+      const aUrl = URL.createObjectURL(aBlob);
+      S({ type: 'VIDEO_BLOB_URL', blobUrl: aUrl, filename: baseFn + ' [audio].m4a' });
+      setTimeout(() => URL.revokeObjectURL(aUrl), 120000);
+
+      S({ type: 'VIDEO_STATUS', status: 'complete' });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      S({ type: 'VIDEO_STATUS', status: 'error', error: msg });
+    }
+  })();
+}
+
 
 // --- Handle popup queries ---
 chrome.runtime.onMessage.addListener(
@@ -107,32 +148,22 @@ chrome.runtime.onMessage.addListener(
           console.log('[BG] trying sendMessage to tab', tabId);
           chrome.tabs.sendMessage(tabId, payload, (resp) => {
             if (chrome.runtime.lastError) {
-              console.warn('[BG] sendMessage failed, injecting content script file:', chrome.runtime.lastError.message);
-              // Inject the content script bundle (with mp4box muxer), then retry
-              const csFile = chrome.runtime.getManifest().content_scripts?.[0]?.js?.[0];
-              if (!csFile) {
-                console.error('[BG] could not find content script file in manifest');
-                sendResponse({ ok: false, error: 'Content script not found' });
-                return;
-              }
+              console.warn('[BG] sendMessage failed, falling back to separate downloads:', chrome.runtime.lastError.message);
               chrome.scripting.executeScript({
                 target: { tabId },
-                files: [csFile],
+                func: fallbackDownloadDash,
+                args: [{
+                  url: videoInfo.url,
+                  audioUrl: videoInfo.audioUrl,
+                  filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+                  extension: videoInfo.extension,
+                }, tabs[0]?.url || 'https://www.bilibili.com'],
                 world: 'ISOLATED',
               }).then(() => {
-                console.log('[BG] content script injected, retrying sendMessage');
-                chrome.tabs.sendMessage(tabId, payload, (resp2) => {
-                  if (chrome.runtime.lastError) {
-                    console.error('[BG] retry also failed:', chrome.runtime.lastError.message);
-                    sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-                    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
-                  } else {
-                    console.log('[BG] retry sendMessage ok');
-                    sendResponse({ ok: true, status: 'downloading' });
-                  }
-                });
+                console.log('[BG] fallback injected');
+                sendResponse({ ok: true, status: 'downloading' });
               }).catch((injErr: Error) => {
-                console.error('[BG] content script injection failed:', injErr.message);
+                console.error('[BG] fallback injection failed:', injErr.message);
                 sendResponse({ ok: false, error: injErr.message });
                 chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: injErr.message }).catch(() => {});
               });
