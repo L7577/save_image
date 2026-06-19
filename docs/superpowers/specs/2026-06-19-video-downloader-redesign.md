@@ -34,8 +34,11 @@ Background SW (background/index.ts)
   ├─ Simple MP4 (no segments, no audioUrl)
   │   → chrome.downloads.download({ url, filename })
   │
-  └─ DASH / FLV (needs processing)
-      → chrome.scripting.executeScript(func: downloadAndMux, world: 'MAIN')
+  └─ DASH / FLV (needs processing, Bilibili only)
+      → chrome.tabs.sendMessage(tabId, { type: 'DO_DOWNLOAD_MUX', videoInfo })
+          │
+          │  Content script (already runs MAIN world on bilibili.com)
+          │  receives message via chrome.runtime.onMessage
           │
           │  fetch video + audio (DASH) or all segments (FLV)
           │  remux / concat into single ArrayBuffer
@@ -55,9 +58,9 @@ Background SW (background/index.ts)
 2. User selects a quality and clicks Download
 3. Popup sends **one** `DOWNLOAD_VIDEO` message to background SW with the full `VideoInfo` and target `filename`
 4. Background SW routes based on video type:
-   - Simple: calls `chrome.downloads.download()` directly
-   - DASH/FLV: injects `downloadAndMux()` into the page's MAIN world via `chrome.scripting.executeScript`
-5. `downloadAndMux()` fetches all needed resources (no CORS in MAIN world), processes them, sends result back to background SW
+   - Simple MP4: calls `chrome.downloads.download()` directly
+   - DASH/FLV: sends `DO_DOWNLOAD_MUX` message to the tab's content script (already running in MAIN world on bilibili.com)
+5. Content script receives the message, fetches all needed resources (no CORS in MAIN world), remuxes/merges, sends ArrayBuffer back to background SW
 6. Background SW creates a Blob from the ArrayBuffer, gets a blob URL, calls `chrome.downloads.download()`
 7. Popup shows three-stage status: downloading → merging → complete
 
@@ -75,26 +78,28 @@ Background SW relays progress messages from the content script to the popup. The
 
 ### File: `src/content/index.ts`
 
-**1. Add `downloadAndMux()` function** (new, injected into MAIN world)
+**1. Add `chrome.runtime.onMessage` listener** for `DO_DOWNLOAD_MUX`
 
-```typescript
-async function downloadAndMux(videoInfo: VideoInfo): Promise<void>
-```
+The content script already runs at `document_start` in MAIN world on bilibili.com (manifest-declared). Add a message listener to handle download requests from the background SW.
+
+**2. Add `downloadAndMux()` function** (called by the listener above)
 
 - **DASH path:**
-  1. `fetch(videoUrl)` → video ArrayBuffer
-  2. `fetch(audioUrl)` → audio ArrayBuffer
-  3. Mux using ISOBMFF box manipulation (no external library — hand-roll ftyp/moov/moof/mdat assembly):
+  1. Relay status `'downloading'` to SW
+  2. `fetch(videoUrl)` → video ArrayBuffer
+  3. `fetch(audioUrl)` → audio ArrayBuffer
+  4. Relay status `'merging'` to SW
+  5. Mux using ISOBMFF box manipulation (no external library — hand-roll ftyp/moov/moof/mdat assembly):
      - Extract init segment from video m4s (ftyp + moov boxes)
      - Concatenate video and audio moof+mdat segments
      - No transcoding, just box-level remuxing
-  4. Send result to background SW
+  6. Send result ArrayBuffer to background SW via `chrome.runtime.sendMessage`
 - **FLV path:**
   1. `fetch` each segment URL sequentially with 3 retries
   2. Concatenate all ArrayBuffers (FLV binary concatenation is valid)
   3. Send result to background SW
 
-**2. Extend `scanPageVideos()`** — add generic `<video>` element scanning for non-Bilibili pages
+**3. Extend `scanPageVideos()`** — add generic `<video>` element scanning for non-Bilibili pages
 
 ```typescript
 // After existing bilibili check, add:
@@ -108,7 +113,7 @@ if (!isBilibili) {
 
 ### File: `src/background/index.ts`
 
-**3. Add `DOWNLOAD_VIDEO` message handler**
+**4. Add `DOWNLOAD_VIDEO` message handler**
 
 ```typescript
 if (msg.type === 'DOWNLOAD_VIDEO') {
@@ -121,22 +126,20 @@ if (msg.type === 'DOWNLOAD_VIDEO') {
     return false;
   }
   
-  // DASH/FLV: inject processor into page
+  // DASH/FLV: send to content script (already running MAIN world on bilibili.com)
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: downloadAndMux,  // will be exported from content script
-    args: [videoInfo],
-    world: 'MAIN',
+  chrome.tabs.sendMessage(tab.id, {
+    type: 'DO_DOWNLOAD_MUX',
+    videoInfo,
+    filename,
   });
   
-  // Listen for result/status from content script
   sendResponse({ ok: true, status: 'downloading' });
   return true;
 }
 ```
 
-**4. Add ArrayBuffer → download handler**
+**5. Add ArrayBuffer → download handler**
 
 ```typescript
 // Listens for DOWNLOAD_VIDEO_DATA from content script
@@ -149,7 +152,7 @@ if (msg.type === 'DOWNLOAD_VIDEO_DATA') {
 }
 ```
 
-**5. Relay status updates**
+**6. Relay status updates**
 
 ```typescript
 if (msg.type === 'VIDEO_STATUS') {
@@ -160,7 +163,7 @@ if (msg.type === 'VIDEO_STATUS') {
 
 ### File: `src/popup/App.tsx`
 
-**6. Replace video download handler**
+**7. Replace video download handler**
 
 Remove yt-dlp clipboard logic (lines 57-68 of the `else` branch). Replace with:
 
@@ -179,7 +182,7 @@ if (sel) {
 }
 ```
 
-**7. Listen for status updates**
+**8. Listen for status updates**
 
 ```typescript
 useEffect(() => {
@@ -193,11 +196,17 @@ useEffect(() => {
 
 ### File: `src/shared/types.ts`
 
-**8. Add message types**
+**9. Add message types**
 
 ```typescript
 export interface DownloadVideoMessage {
   type: 'DOWNLOAD_VIDEO';
+  videoInfo: VideoInfo;
+  filename: string;
+}
+
+export interface DoDownloadMuxMessage {
+  type: 'DO_DOWNLOAD_MUX';
   videoInfo: VideoInfo;
   filename: string;
 }
@@ -217,8 +226,8 @@ export interface VideoStatusMessage {
 
 ## Key Design Decisions
 
-### Why inject into MAIN world for DASH/FLV?
-Content scripts in MAIN world can `fetch()` any URL without CORS restrictions. Background service workers cannot. The MAIN world injection is necessary to reach Bilibili's CDN domains.
+### Why use content script's MAIN world for DASH/FLV?
+The manifest-declared content script already runs in MAIN world on bilibili.com. This gives it unrestricted `fetch()` access to Bilibili's CDN domains without CORS issues. Background service workers cannot make cross-origin fetches. The SW delegates the fetch+mux work to the content script via `chrome.tabs.sendMessage`.
 
 ### Why ISOBMFF box manipulation instead of mp4box.js?
 Avoids external dependency, reduces bundle size, and gives full control over the muxing process. The box structure (ftyp, moov, moof, mdat) is well-documented and the operation needed is assembly, not transcoding.
