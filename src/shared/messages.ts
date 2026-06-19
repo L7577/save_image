@@ -267,7 +267,67 @@ export function fetchNetworkImages(tabId: number): Promise<ImageInfo[]> {
 
 async function scanPageVideos(): Promise<VideoInfo[]> {
   const videos: VideoInfo[] = [];
-  if (!/bilibili\.com/i.test(location.hostname)) return videos;
+  const isBilibili = /bilibili\.com/i.test(location.hostname);
+
+  if (!isBilibili) {
+    function getExtensionFromUrl(url: string): string {
+      try {
+        const pathname = new URL(url, location.href).pathname;
+        const ext = pathname.split('.').pop()?.toLowerCase() || '';
+        if (['mp4', 'webm', 'ogg', 'mov', 'mkv', 'flv', 'avi'].includes(ext)) return ext;
+      } catch {}
+      return 'mp4';
+    }
+
+    const pageTitle = document.title || 'video';
+
+    document.querySelectorAll('video').forEach((video, idx) => {
+      const src = video.src || video.getAttribute('data-src') || '';
+      if (src && /^https?:\/\//.test(src) && !src.startsWith('blob:')) {
+        const ext = getExtensionFromUrl(src);
+        videos.push({
+          url: src,
+          filename: `${pageTitle}_${idx + 1}.${ext}`,
+          extension: ext,
+          fileSize: 0,
+          duration: Math.round(video.duration || 0),
+          width: video.videoWidth || 0,
+          height: video.videoHeight || 0,
+          poster: video.poster || '',
+          audioUrl: undefined,
+          segments: undefined,
+        });
+        return;
+      }
+
+      const sources = video.querySelectorAll('source');
+      sources.forEach((source, sIdx) => {
+        const s = source.src || '';
+        if (s && /^https?:\/\//.test(s) && !s.startsWith('blob:')) {
+          const type = source.type || '';
+          const ext = type.includes('mp4') ? 'mp4'
+            : type.includes('webm') ? 'webm'
+            : type.includes('ogg') ? 'ogg'
+            : getExtensionFromUrl(s);
+          videos.push({
+            url: s,
+            filename: `${pageTitle}_${idx + 1}_${sIdx + 1}.${ext}`,
+            extension: ext,
+            fileSize: 0,
+            duration: Math.round(video.duration || 0),
+            width: video.videoWidth || 0,
+            height: video.videoHeight || 0,
+            poster: video.poster || '',
+            audioUrl: undefined,
+            segments: undefined,
+          });
+        }
+      });
+    });
+
+    console.log('[MediaDL] generic scan:', videos.length, 'videos found');
+    return videos;
+  }
 
   const win = window as any;
   const pi = win.__mediaDownloaderPlayinfo || win.__playinfo__;
