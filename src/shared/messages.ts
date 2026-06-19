@@ -291,18 +291,12 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
     }
 
     // Use og:title for better naming, fall back to URL basename
-    const ogTitle = (document.querySelector('meta[property="og:title"]') as HTMLMetaElement)?.content || '';
-    const pageTitle = ogTitle.replace(/[/\\:*?"<>|]/g, '_').trim() || document.title.replace(/[/\\:*?"<>|]/g, '_').trim() || 'video';
-
-    console.log('[MediaDL] generic scan pageTitle:', pageTitle);
-
     document.querySelectorAll('video').forEach((video, idx) => {
       const src = video.src || video.getAttribute('data-src') || '';
       if (src && /^https?:\/\//.test(src) && !src.startsWith('blob:')) {
         const ext = getExtensionFromUrl(src);
         const baseName = getBaseName(src);
-        const fname = pageTitle.length < 50 ? `${pageTitle}_${baseName}.${ext}` : `${baseName}.${ext}`;
-        console.log('[MediaDL] generic video found:', fname, src.slice(0, 80));
+        const fname = `${baseName}.${ext}`;
         videos.push({
           url: src,
           filename: fname,
@@ -328,8 +322,7 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
             : type.includes('ogg') ? 'ogg'
             : getExtensionFromUrl(s);
           const baseName = getBaseName(s);
-          const fname = pageTitle.length < 50 ? `${pageTitle}_${baseName}.${ext}` : `${baseName}.${ext}`;
-          console.log('[MediaDL] generic video found (source):', fname, s.slice(0, 80));
+          const fname = `${baseName}.${ext}`;
           videos.push({
             url: s,
             filename: fname,
