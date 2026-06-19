@@ -78,7 +78,7 @@ function injectedDownloadAndMux(videoInfo: {
     walk(0,buf.byteLength); return out.buffer;
   }
 
-  // ===== DASH mux =====
+  // ===== DASH mux (byte-splicing) =====
   function muxDash(vBuf: ArrayBuffer, aBuf: ArrayBuffer): ArrayBuffer {
     const vv=new DataView(vBuf), av=new DataView(aBuf);
     const ftyp=fndBox(vv,0,'ftyp'); if(!ftyp) throw new Error('missing ftyp');
@@ -91,38 +91,47 @@ function injectedDownloadAndMux(videoInfo: {
     const aMvex=fndBox(av,aMoov.offset+aMoov.headerSize,'mvex',aMoov.size-aMoov.headerSize);
     let aTrex: BoxInfo|null=null;
     if(aMvex) aTrex=fndBox(av,aMvex.offset+aMvex.headerSize,'trex',aMvex.size-aMvex.headerSize);
-    // Remap components individually BEFORE assembly to avoid cross-contamination
-    let vTrakD=extBox(vBuf,vTrak), aTrakD=extBox(aBuf,aTrak);
-    let aTrexD=aTrex?extBox(aBuf,aTrex):null;
-    if(vTid!==1) vTrakD=remapID(vTrakD,vTid,1);
+
+    // Extract and remap audio components (only audio — video stays as-is)
+    let aTrakD=extBox(aBuf,aTrak), aTrexD=aTrex?extBox(aBuf,aTrex):null;
     if(aTid!==2){ aTrakD=remapID(aTrakD,aTid,2); if(aTrexD) aTrexD=remapID(aTrexD,aTid,2); }
-    // Build new moov: copy video moov up to mvex, append audio trak, append mvex(including audio trex)
-    const vMoovInnerOff=vMoov.offset+vMoov.headerSize;
-    const preMvexLen=vMvex ? vMvex.offset - vMoovInnerOff : vMoov.size-vMoov.headerSize;
-    const vMvexInnerOff=vMvex?vMvex.offset+vMvex.headerSize:0;
-    const vMvexInnerSize=vMvex?vMvex.size-vMvex.headerSize:0;
-    const newMvexInner=vMvexInnerSize+(aTrexD?aTrexD.byteLength:0);
-    const newMvexTotal=8+newMvexInner;
-    const newMoovInner=preMvexLen+aTrakD.byteLength+newMvexTotal;
-    const tMoov=8+newMoovInner;
-    const mo=new Uint8Array(tMoov); const mw=new DataView(mo.buffer,mo.byteOffset,mo.byteLength);
-    mw.setUint32(0,tMoov,false); mw.setUint8(4,109); mw.setUint8(5,111); mw.setUint8(6,111); mw.setUint8(7,118);
-    // Copy video moov content up to mvex (mvhd + video trak with original IDs... but vTrakD has correct IDs)
-    // We need the copy to use the remapped video trak. Copy mvhd then vTrakD.
-    const vMvhd=fndBox(vv,vMoovInnerOff,'mvhd',vMoov.size-vMoov.headerSize);
-    const vMvhdD=vMvhd?extBox(vBuf,vMvhd):new ArrayBuffer(0);
-    let wOff=8;
-    // Copy mvhd + remapped video trak
-    mo.set(new Uint8Array(vMvhdD),wOff); wOff+=vMvhdD.byteLength;
-    mo.set(new Uint8Array(vTrakD),wOff); wOff+=vTrakD.byteLength;
-    // Append remapped audio trak
+
+    // Byte-splicing: insert audio_trak after video_trak, audio_trex inside mvex
+    const insT=vTrak.offset+vTrak.size;      // after video_trak
+    const insX=vMvex?vMvex.offset+vMvex.size:0;       // before mvex end
+    const aTxLen=aTrexD?aTrexD.byteLength:0;
+    const origMS=vMoov.size;
+    const newMS=origMS+aTrakD.byteLength+aTxLen;
+    const mo=new Uint8Array(newMS);
+    const mw=new DataView(mo.buffer,mo.byteOffset,mo.byteLength);
+    mw.setUint32(0,newMS,false); mw.setUint8(4,109);mw.setUint8(5,111);mw.setUint8(6,111);mw.setUint8(7,118);
+    // Part 1: from moov content start to after video_trak
+    const p1End=insT-vMoov.offset;
+    mo.set(new Uint8Array(vBuf,vMoov.offset,p1End),8);
+    let wOff=8+p1End;
+    // Insert audio_trak
     mo.set(new Uint8Array(aTrakD),wOff); wOff+=aTrakD.byteLength;
-    // Build mvex with video mvex inner + audio trex
-    const mw2=new DataView(mo.buffer,mo.byteOffset+wOff,newMvexTotal);
-    mw2.setUint32(0,newMvexTotal,false); mw2.setUint8(4,109); mw2.setUint8(5,118); mw2.setUint8(6,101); mw2.setUint8(7,120);
-    if(vMvex) mo.set(new Uint8Array(vBuf,vMvexInnerOff,vMvexInnerSize),wOff+8);
-    if(aTrexD) mo.set(new Uint8Array(aTrexD),wOff+8+vMvexInnerSize);
-    const moBuf: ArrayBuffer=mo.buffer.slice(mo.byteOffset,mo.byteOffset+mo.byteLength);
+    if(vMvex&&aTrexD){
+      // Part 2: from after video_trak to mvex end, then insert audio_trex, then rest
+      const p2Sz=insX-insT;
+      mo.set(new Uint8Array(vBuf,insT,p2Sz),wOff); wOff+=p2Sz;
+      mo.set(new Uint8Array(aTrexD),wOff); wOff+=aTrexD.byteLength;
+      // Part 3: rest after mvex
+      const p3Start=insX-vMoov.offset;
+      const rest=origMS-p3Start;
+      if(rest>0){ mo.set(new Uint8Array(vBuf,insX,rest),wOff); wOff+=rest; }
+      // Update mvex size
+      const mxOff=8+(vMvex.offset-vMoov.offset);
+      const nd=new DataView(mo.buffer,mo.byteOffset+mxOff,8);
+      nd.setUint32(0,vMvex.size+aTrexD.byteLength,false);
+    }else{
+      const rest=origMS-p1End;
+      if(rest>0){ mo.set(new Uint8Array(vBuf,insT,rest),wOff); wOff+=rest; }
+      if(aTrexD){ mo.set(new Uint8Array(aTrexD),wOff); wOff+=aTrexD.byteLength; }
+    }
+
+    let moBuf: ArrayBuffer=mo.buffer.slice(mo.byteOffset,mo.byteOffset+mo.byteLength);
+    if(vTid!==1) moBuf=remapID(moBuf,vTid,1);
     interface Fr { data: ArrayBuffer; base: number; isVid: boolean; }
     const frs: Fr[]=[];
     let vo=vMoov.offset+vMoov.size; while(vo+8<=vBuf.byteLength){const b=rdBox(vv,vo); if(!b)break;
