@@ -366,33 +366,45 @@ async function handleDownloadMux(videoInfo: {
       }
     }
 
-    let resultBuf: ArrayBuffer;
-
     if (segments && segments.length > 0) {
-      resultBuf = await fetchAndConcatFlv(segments);
-    } else if (audioUrl) {
-      const videoResp = await fetch(videoUrl);
-      if (!videoResp.ok) throw new Error(`Video fetch failed: HTTP ${videoResp.status}`);
-      const videoBuf = await videoResp.arrayBuffer();
+      const flvBuf = await fetchAndConcatFlv(segments);
+      const mime = 'video/x-flv';
+      const blob = new Blob([flvBuf], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      chrome.runtime.sendMessage({ type: 'VIDEO_BLOB_URL', blobUrl, filename: videoInfo.filename });
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
+      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' });
+      console.log('[MediaDL] FLV complete:', videoInfo.filename, `(${(flvBuf.byteLength / 1048576).toFixed(1)}MB)`);
+      return;
+    }
 
-      const audioResp = await fetch(audioUrl);
-      if (!audioResp.ok) throw new Error(`Audio fetch failed: HTTP ${audioResp.status}`);
-      const audioBuf = await audioResp.arrayBuffer();
-
-      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'merging' });
-
-      resultBuf = muxDashVideoAudio(videoBuf, audioBuf);
-    } else {
+    if (!audioUrl) {
       throw new Error('Not a DASH or FLV video — use direct download');
     }
 
-    // Send blob URL to SW so it can use chrome.downloads.download (supports subdirs)
-    const mimeType = videoInfo.extension === 'flv' ? 'video/x-flv' : 'video/mp4';
-    const blob = new Blob([resultBuf], { type: mimeType });
-    const blobUrl = URL.createObjectURL(blob);
-    chrome.runtime.sendMessage({ type: 'VIDEO_BLOB_URL', blobUrl, filename: videoInfo.filename });
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
-    console.log('[MediaDL] downloadAndMux complete:', videoInfo.filename, `(${(resultBuf.byteLength / 1048576).toFixed(1)}MB)`);
+    // DASH: download video + audio as TWO separate playable files (no muxing)
+    const baseFn = videoInfo.filename.replace(/\.mp4$/i, '');
+    console.log('[MediaDL] fetching video m4s:', videoUrl.slice(0,80));
+    const videoResp = await fetch(videoUrl);
+    if (!videoResp.ok) throw new Error(`Video fetch: HTTP ${videoResp.status}`);
+    const vBlob = new Blob([await videoResp.arrayBuffer()], { type: 'video/mp4' });
+    const vBlobUrl = URL.createObjectURL(vBlob);
+    chrome.runtime.sendMessage({ type: 'VIDEO_BLOB_URL', blobUrl: vBlobUrl, filename: baseFn + ' [video].mp4' });
+    setTimeout(() => URL.revokeObjectURL(vBlobUrl), 120000);
+    console.log('[MediaDL] video part done');
+
+    console.log('[MediaDL] fetching audio m4s:', audioUrl.slice(0,80));
+    const audioResp = await fetch(audioUrl);
+    if (!audioResp.ok) throw new Error(`Audio fetch: HTTP ${audioResp.status}`);
+    const aBlob = new Blob([await audioResp.arrayBuffer()], { type: 'audio/mp4' });
+    const aBlobUrl = URL.createObjectURL(aBlob);
+    chrome.runtime.sendMessage({ type: 'VIDEO_BLOB_URL', blobUrl: aBlobUrl, filename: baseFn + ' [audio].m4a' });
+    setTimeout(() => URL.revokeObjectURL(aBlobUrl), 120000);
+    console.log('[MediaDL] audio part done');
+
+    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' });
+    console.log('[MediaDL] DASH done: video + audio downloaded separately');
+    return;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[MediaDL] downloadAndMux error:', msg);

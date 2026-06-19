@@ -78,77 +78,7 @@ function injectedDownloadAndMux(videoInfo: {
     walk(0,buf.byteLength); return out.buffer;
   }
 
-  // ===== DASH mux (byte-splicing) =====
-  function muxDash(vBuf: ArrayBuffer, aBuf: ArrayBuffer): ArrayBuffer {
-    const vv=new DataView(vBuf), av=new DataView(aBuf);
-    const ftyp=fndBox(vv,0,'ftyp'); if(!ftyp) throw new Error('missing ftyp');
-    const vMoov=fndBox(vv,0,'moov'), aMoov=fndBox(av,0,'moov'); if(!vMoov||!aMoov) throw new Error('missing moov');
-    const vTrak=fndBox(vv,vMoov.offset+vMoov.headerSize,'trak',vMoov.size-vMoov.headerSize);
-    const aTrak=fndBox(av,aMoov.offset+aMoov.headerSize,'trak',aMoov.size-aMoov.headerSize);
-    if(!vTrak||!aTrak) throw new Error('missing trak');
-    const vTid=rdTkhd(vv,vTrak), aTid=rdTkhd(av,aTrak);
-    const vMvex=fndBox(vv,vMoov.offset+vMoov.headerSize,'mvex',vMoov.size-vMoov.headerSize);
-    const aMvex=fndBox(av,aMoov.offset+aMoov.headerSize,'mvex',aMoov.size-aMoov.headerSize);
-    let aTrex: BoxInfo|null=null;
-    if(aMvex) aTrex=fndBox(av,aMvex.offset+aMvex.headerSize,'trex',aMvex.size-aMvex.headerSize);
-
-    // Extract and remap audio components (only audio — video stays as-is)
-    let aTrakD=extBox(aBuf,aTrak), aTrexD=aTrex?extBox(aBuf,aTrex):null;
-    if(aTid!==2){ aTrakD=remapID(aTrakD,aTid,2); if(aTrexD) aTrexD=remapID(aTrexD,aTid,2); }
-
-    // Byte-splicing: insert audio_trak after video_trak, audio_trex inside mvex
-    const insT=vTrak.offset+vTrak.size;      // after video_trak
-    const insX=vMvex?vMvex.offset+vMvex.size:0;       // before mvex end
-    const aTxLen=aTrexD?aTrexD.byteLength:0;
-    const origMS=vMoov.size;
-    const newMS=origMS+aTrakD.byteLength+aTxLen;
-    const mo=new Uint8Array(newMS);
-    const mw=new DataView(mo.buffer,mo.byteOffset,mo.byteLength);
-    mw.setUint32(0,newMS,false); mw.setUint8(4,109);mw.setUint8(5,111);mw.setUint8(6,111);mw.setUint8(7,118);
-    // Part 1: from moov content start to after video_trak
-    const p1End=insT-vMoov.offset;
-    mo.set(new Uint8Array(vBuf,vMoov.offset,p1End),8);
-    let wOff=8+p1End;
-    // Insert audio_trak
-    mo.set(new Uint8Array(aTrakD),wOff); wOff+=aTrakD.byteLength;
-    if(vMvex&&aTrexD){
-      // Part 2: from after video_trak to mvex end, then insert audio_trex, then rest
-      const p2Sz=insX-insT;
-      mo.set(new Uint8Array(vBuf,insT,p2Sz),wOff); wOff+=p2Sz;
-      mo.set(new Uint8Array(aTrexD),wOff); wOff+=aTrexD.byteLength;
-      // Part 3: rest after mvex
-      const p3Start=insX-vMoov.offset;
-      const rest=origMS-p3Start;
-      if(rest>0){ mo.set(new Uint8Array(vBuf,insX,rest),wOff); wOff+=rest; }
-      // Update mvex size
-      const mxOff=8+(vMvex.offset-vMoov.offset);
-      const nd=new DataView(mo.buffer,mo.byteOffset+mxOff,8);
-      nd.setUint32(0,vMvex.size+aTrexD.byteLength,false);
-    }else{
-      const rest=origMS-p1End;
-      if(rest>0){ mo.set(new Uint8Array(vBuf,insT,rest),wOff); wOff+=rest; }
-      if(aTrexD){ mo.set(new Uint8Array(aTrexD),wOff); wOff+=aTrexD.byteLength; }
-    }
-
-    let moBuf: ArrayBuffer=mo.buffer.slice(mo.byteOffset,mo.byteOffset+mo.byteLength);
-    if(vTid!==1) moBuf=remapID(moBuf,vTid,1);
-    interface Fr { data: ArrayBuffer; base: number; isVid: boolean; }
-    const frs: Fr[]=[];
-    let vo=vMoov.offset+vMoov.size; while(vo+8<=vBuf.byteLength){const b=rdBox(vv,vo); if(!b)break;
-      if(b.type==='moof'){const tf=fndBox(vv,b.offset+b.headerSize,'tfdt',b.size-b.headerSize); const bt=tf?rdTfdt(vv,tf):0;
-        const md=rdBox(vv,b.offset+b.size); const fe=md&&md.type==='mdat'?md.offset+md.size:b.offset+b.size; frs.push({data:vBuf.slice(b.offset,fe),base:bt,isVid:true}); vo=fe;}
-      else vo=b.offset+b.size;}
-    let ao=aMoov.offset+aMoov.size; while(ao+8<=aBuf.byteLength){const b=rdBox(av,ao); if(!b)break;
-      if(b.type==='moof'){const tf=fndBox(av,b.offset+b.headerSize,'tfdt',b.size-b.headerSize); const bt=tf?rdTfdt(av,tf):0;
-        const md=rdBox(av,b.offset+b.size); const fe=md&&md.type==='mdat'?md.offset+md.size:b.offset+b.size; frs.push({data:aBuf.slice(b.offset,fe),base:bt,isVid:false}); ao=fe;}
-      else ao=b.offset+b.size;}
-    frs.sort((a,b)=>a.base-b.base);
-    const remap=frs.map(f=>{let d=f.data;const tid=f.isVid?1:2,sid=f.isVid?(vTid!==1?vTid:1):(aTid!==2?aTid:2); if(sid!==tid) d=remapID(d,sid,tid); return d;});
-    const fdat=extBox(vBuf,ftyp); const ts=fdat.byteLength+moBuf.byteLength+remap.reduce((s,f)=>s+f.byteLength,0);
-    const out=new Uint8Array(ts); let oo=0; out.set(new Uint8Array(fdat),oo); oo+=fdat.byteLength; out.set(new Uint8Array(moBuf),oo); oo+=moBuf.byteLength;
-    for(const f of remap){out.set(new Uint8Array(f),oo); oo+=f.byteLength;} return out.buffer;
-  }
-
+  function muxDash(vBuf: ArrayBuffer, aBuf: ArrayBuffer): never { throw new Error('unused'); } // dead code, kept for compilation
   // ===== FLV concat =====
   async function fetchFlv(urls: string[]): Promise<ArrayBuffer> {
     const parts: ArrayBuffer[]=[];
@@ -173,29 +103,34 @@ function injectedDownloadAndMux(videoInfo: {
         console.log('[MediaDL] FLV path, segments:', videoInfo.segments.length);
         result = await fetchFlv(videoInfo.segments);
       } else if (videoInfo.audioUrl) {
-        console.log('[MediaDL] DASH path, fetching video:', videoInfo.url.slice(0,80));
+        // DASH: download video + audio as TWO separate playable files
+        const baseFn = videoInfo.filename.replace(/\.mp4$/i, '');
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 60000);
-        const vr = await fetch(videoInfo.url, {
-          signal: ctrl.signal,
-          headers: { 'Referer': referer },
-        });
+        console.log('[MediaDL] fetching video m4s:', videoInfo.url.slice(0,80));
+        const vr = await fetch(videoInfo.url, { signal: ctrl.signal, headers: { 'Referer': referer } });
         clearTimeout(t);
-        if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status+' '+vr.statusText);
-        console.log('[MediaDL] video fetched, size:', (vr.headers.get('content-length') || 'unknown'));
-        console.log('[MediaDL] fetching audio:', videoInfo.audioUrl.slice(0,80));
-        const t2 = setTimeout(() => ctrl.abort(), 60000);
-        const ar = await fetch(videoInfo.audioUrl, {
-          signal: ctrl.signal,
-          headers: { 'Referer': referer },
-        });
-        clearTimeout(t2);
-        if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status+' '+ar.statusText);
-        console.log('[MediaDL] audio fetched, size:', (ar.headers.get('content-length') || 'unknown'));
-        S({ type: 'VIDEO_STATUS', status: 'merging' });
-        console.log('[MediaDL] muxing...');
-        result = muxDash(await vr.arrayBuffer(), await ar.arrayBuffer());
-        console.log('[MediaDL] mux done, output:', (result.byteLength/1048576).toFixed(1)+'MB');
+        if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status);
+        const vBlob = new Blob([await vr.arrayBuffer()], { type: 'video/mp4' });
+        const vUrl = URL.createObjectURL(vBlob);
+        console.log('[MediaDL] video downloaded, sending to SW...');
+        S({ type: 'VIDEO_BLOB_URL', blobUrl: vUrl, filename: baseFn + ' [video].mp4' });
+        setTimeout(() => URL.revokeObjectURL(vUrl), 120000);
+
+        console.log('[MediaDL] fetching audio m4s:', videoInfo.audioUrl.slice(0,80));
+        const t3 = setTimeout(() => ctrl.abort(), 60000);
+        const ar = await fetch(videoInfo.audioUrl, { signal: ctrl.signal, headers: { 'Referer': referer } });
+        clearTimeout(t3);
+        if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status);
+        const aBlob = new Blob([await ar.arrayBuffer()], { type: 'audio/mp4' });
+        const aUrl = URL.createObjectURL(aBlob);
+        console.log('[MediaDL] audio downloaded, sending to SW...');
+        S({ type: 'VIDEO_BLOB_URL', blobUrl: aUrl, filename: baseFn + ' [audio].m4a' });
+        setTimeout(() => URL.revokeObjectURL(aUrl), 120000);
+
+        S({ type: 'VIDEO_STATUS', status: 'complete' });
+        console.log('[MediaDL] DASH done: video + audio downloaded separately');
+        return;
       } else { throw new Error('Not DASH or FLV'); }
       // Send blob URL to SW so it can use chrome.downloads.download (supports subdirs)
       const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
