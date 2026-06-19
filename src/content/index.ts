@@ -358,22 +358,60 @@ async function handleDownloadMux(videoInfo: {
   segments?: string[];
   filename: string;
   extension: string;
+  width: number;
+  height: number;
+  fileSize: number;
 }): Promise<void> {
-  console.log('[MediaDL] downloadAndMux start:', videoInfo.filename);
+  console.log('[MediaDL] downloadAndMux start:', videoInfo.filename, 'height:', videoInfo.height);
 
   try {
     chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'downloading' });
 
+    let videoUrl = videoInfo.url;
+    let audioUrl = videoInfo.audioUrl;
+    let segments = videoInfo.segments;
+
+    // Re-read latest playinfo from the page to get fresh CDN URLs
+    // (prevents downloading stale/expired URLs after auto-play SPA navigation)
+    const win = window as any;
+    const latestPi = win.__mediaDownloaderPlayinfo || win.__playinfo__;
+    if (latestPi?.data && videoInfo.audioUrl) {
+      const inner = latestPi.data;
+      const result = inner.result || inner;
+      const dash = inner.dash || result.dash;
+      const dv = (dash?.video || []) as any[];
+      const da = (dash?.audio || []) as any[];
+
+      if (dv.length > 0) {
+        // Find matching quality by height
+        const match = dv.find((vt: any) => (vt.height || 0) === videoInfo.height)
+          || dv.reduce((best: any, cur: any) =>
+            Math.abs((cur.height || 0) - videoInfo.height) < Math.abs((best.height || 0) - videoInfo.height) ? cur : best
+          );
+        const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
+
+        if (match?.baseUrl) {
+          console.log('[MediaDL] refreshing CDN URLs from latest playinfo');
+          videoUrl = match.baseUrl || match.base_url || videoUrl;
+          audioUrl = bestAudio?.baseUrl || bestAudio?.base_url || audioUrl;
+          console.log('[MediaDL] fresh video URL:', videoUrl.slice(0, 80));
+          console.log('[MediaDL] fresh audio URL:', audioUrl?.slice(0, 80));
+        } else {
+          console.warn('[MediaDL] could not find matching quality in latest playinfo, using cached URLs');
+        }
+      }
+    }
+
     let resultBuf: ArrayBuffer;
 
-    if (videoInfo.segments && videoInfo.segments.length > 0) {
-      resultBuf = await fetchAndConcatFlv(videoInfo.segments);
-    } else if (videoInfo.audioUrl) {
-      const videoResp = await fetch(videoInfo.url);
+    if (segments && segments.length > 0) {
+      resultBuf = await fetchAndConcatFlv(segments);
+    } else if (audioUrl) {
+      const videoResp = await fetch(videoUrl);
       if (!videoResp.ok) throw new Error(`Video fetch failed: HTTP ${videoResp.status}`);
       const videoBuf = await videoResp.arrayBuffer();
 
-      const audioResp = await fetch(videoInfo.audioUrl);
+      const audioResp = await fetch(audioUrl);
       if (!audioResp.ok) throw new Error(`Audio fetch failed: HTTP ${audioResp.status}`);
       const audioBuf = await audioResp.arrayBuffer();
 

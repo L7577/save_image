@@ -282,19 +282,57 @@ chrome.runtime.onMessage.addListener(
           chrome.tabs.sendMessage(tabId, payload, (resp) => {
             if (chrome.runtime.lastError) {
               console.warn('[BG] sendMessage failed, injecting via executeScript:', chrome.runtime.lastError.message);
-              // Fallback: inject self-contained function into ISOLATED world
-              // (MAIN world does not have chrome.runtime APIs available)
+              // Fallback: two-phase injection
+              // Phase 1: MAIN world — extract fresh CDN URLs from playinfo
+              // Phase 2: ISOLATED world — download+mux with fresh URLs
               const pageUrl = tabs[0]?.url || 'https://www.bilibili.com';
+
+              // Helper: extract fresh URLs from page's playinfo (MAIN world)
+              function extractFreshUrls(args: { height: number }): { videoUrl: string; audioUrl: string } | null {
+                const w = window as any;
+                const pi = w.__mediaDownloaderPlayinfo || w.__playinfo__;
+                if (!pi?.data) return null;
+                const inner = pi.data;
+                const result = inner.result || inner;
+                const dash = inner.dash || result.dash;
+                const dv = (dash?.video || []) as any[];
+                const da = (dash?.audio || []) as any[];
+                if (!dv.length) return null;
+                const match = dv.find((vt: any) => (vt.height || 0) === args.height)
+                  || dv.reduce((best: any, cur: any) =>
+                    Math.abs((cur.height || 0) - args.height) < Math.abs((best.height || 0) - args.height) ? cur : best
+                  );
+                const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
+                return {
+                  videoUrl: match?.baseUrl || match?.base_url || '',
+                  audioUrl: bestAudio?.baseUrl || bestAudio?.base_url || '',
+                };
+              }
+
               chrome.scripting.executeScript({
                 target: { tabId },
-                func: injectedDownloadAndMux,
-                args: [{
-                  url: videoInfo.url,
-                  audioUrl: videoInfo.audioUrl,
-                  segments: videoInfo.segments,
-                  filename: filename.replace(/[\\:*?"<>|]/g, '_'),
-                  extension: videoInfo.extension,
-                }, pageUrl],
+                func: extractFreshUrls,
+                args: [{ height: videoInfo.height || 0 }],
+                world: 'MAIN',
+              }).then((mainResults) => {
+                const fresh = mainResults[0]?.result;
+                const videoUrl = fresh?.videoUrl || videoInfo.url;
+                const audioUrl = fresh?.audioUrl || videoInfo.audioUrl;
+                if (fresh) console.log('[BG] refreshed CDN URLs from MAIN world playinfo');
+                else console.warn('[BG] could not refresh URLs, using cached');
+
+                // Phase 2: ISOLATED world download
+                return chrome.scripting.executeScript({
+                  target: { tabId },
+                  func: injectedDownloadAndMux,
+                  args: [{
+                    url: videoUrl,
+                    audioUrl: audioUrl,
+                    segments: videoInfo.segments,
+                    filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+                    extension: videoInfo.extension,
+                  }, pageUrl],
+                });
               }).then(() => {
                 console.log('[BG] executeScript injected successfully (ISOLATED world)');
                 sendResponse({ ok: true, status: 'downloading' });
