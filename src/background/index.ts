@@ -39,7 +39,7 @@ function isSimpleMp4(info: { segments?: string[]; audioUrl?: string }): boolean 
 function injectedDownloadAndMux(videoInfo: {
   url: string; audioUrl?: string; segments?: string[];
   filename: string; extension: string;
-}): void {
+}, referer: string): void {
   // ===== ISOBMFF utilities (inline) =====
   interface BoxInfo { offset: number; size: number; type: string; headerSize: number; }
   function rdU32(v: DataView, o: number): number { return v.getUint32(o, false); }
@@ -126,9 +126,11 @@ function injectedDownloadAndMux(videoInfo: {
     for(const p of parts){out.set(new Uint8Array(p),o); o+=p.byteLength;} return out.buffer;
   }
 
-  // ===== Main (sync entry → async work via setTimeout to ensure sendMessage works) =====
-  const S = chrome.runtime.sendMessage;
-  console.log('[MediaDL] injected downloadAndMux entry:', videoInfo.filename);
+  // ===== Main =====
+  // NOTE: runs in ISOLATED world — chrome.runtime is available, but fetch
+  // needs explicit Referer header for Bilibili CDN auth (passed as arg).
+  const S = chrome.runtime.sendMessage.bind(chrome.runtime);
+  console.log('[MediaDL] injected downloadAndMux entry:', videoInfo.filename, 'referer:', referer.slice(0,60));
   S({ type: 'VIDEO_STATUS', status: 'downloading' });
 
   async function doWork() {
@@ -140,14 +142,20 @@ function injectedDownloadAndMux(videoInfo: {
       } else if (videoInfo.audioUrl) {
         console.log('[MediaDL] DASH path, fetching video:', videoInfo.url.slice(0,80));
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 60000); // 60s timeout
-        const vr = await fetch(videoInfo.url, { signal: ctrl.signal });
+        const t = setTimeout(() => ctrl.abort(), 60000);
+        const vr = await fetch(videoInfo.url, {
+          signal: ctrl.signal,
+          headers: { 'Referer': referer },
+        });
         clearTimeout(t);
         if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status+' '+vr.statusText);
         console.log('[MediaDL] video fetched, size:', (vr.headers.get('content-length') || 'unknown'));
         console.log('[MediaDL] fetching audio:', videoInfo.audioUrl.slice(0,80));
         const t2 = setTimeout(() => ctrl.abort(), 60000);
-        const ar = await fetch(videoInfo.audioUrl, { signal: ctrl.signal });
+        const ar = await fetch(videoInfo.audioUrl, {
+          signal: ctrl.signal,
+          headers: { 'Referer': referer },
+        });
         clearTimeout(t2);
         if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status+' '+ar.statusText);
         console.log('[MediaDL] audio fetched, size:', (ar.headers.get('content-length') || 'unknown'));
@@ -168,8 +176,7 @@ function injectedDownloadAndMux(videoInfo: {
     }
   }
 
-  // Use setTimeout(0) to break out of the executeScript call stack
-  // before starting the async fetch chain
+  // Defer async work so executeScript returns immediately
   setTimeout(() => doWork(), 0);
 }
 
@@ -248,7 +255,9 @@ chrome.runtime.onMessage.addListener(
           chrome.tabs.sendMessage(tabId, payload, (resp) => {
             if (chrome.runtime.lastError) {
               console.warn('[BG] sendMessage failed, injecting via executeScript:', chrome.runtime.lastError.message);
-              // Fallback: inject self-contained function into MAIN world
+              // Fallback: inject self-contained function into ISOLATED world
+              // (MAIN world does not have chrome.runtime APIs available)
+              const pageUrl = tabs[0]?.url || 'https://www.bilibili.com';
               chrome.scripting.executeScript({
                 target: { tabId },
                 func: injectedDownloadAndMux,
@@ -258,10 +267,9 @@ chrome.runtime.onMessage.addListener(
                   segments: videoInfo.segments,
                   filename: filename.replace(/[\\:*?"<>|]/g, '_'),
                   extension: videoInfo.extension,
-                }],
-                world: 'MAIN',
+                }, pageUrl],
               }).then(() => {
-                console.log('[BG] executeScript injected successfully');
+                console.log('[BG] executeScript injected successfully (ISOLATED world)');
                 sendResponse({ ok: true, status: 'downloading' });
               }).catch((injErr: Error) => {
                 console.error('[BG] executeScript injection failed:', injErr.message);
