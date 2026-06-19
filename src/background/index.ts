@@ -164,10 +164,20 @@ function injectedDownloadAndMux(videoInfo: {
         result = muxDash(await vr.arrayBuffer(), await ar.arrayBuffer());
         console.log('[MediaDL] mux done, output:', (result.byteLength/1048576).toFixed(1)+'MB');
       } else { throw new Error('Not DASH or FLV'); }
+      // Trigger download directly from ISOLATED world (SW has no URL.createObjectURL)
       const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
-      const data = Array.from(new Uint8Array(result));
-      console.log('[MediaDL] sending DOWNLOAD_VIDEO_DATA, data length:', data.length);
-      S({ type: 'DOWNLOAD_VIDEO_DATA', data: data, filename: videoInfo.filename, mimeType: mime });
+      const blob = new Blob([result], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = videoInfo.filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      console.log('[MediaDL] download triggered:', videoInfo.filename);
+      S({ type: 'VIDEO_STATUS', status: 'complete' });
       console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
