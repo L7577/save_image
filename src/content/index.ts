@@ -286,3 +286,46 @@ function muxDashVideoAudio(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayB
 
   return output.buffer;
 }
+
+// ================================================================
+// FLV segment download + concat
+// ================================================================
+
+async function fetchAndConcatFlv(segmentUrls: string[]): Promise<ArrayBuffer> {
+  const parts: ArrayBuffer[] = [];
+
+  for (let i = 0; i < segmentUrls.length; i++) {
+    let lastError: Error | null = null;
+    let ok = false;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const resp = await fetch(segmentUrls[i]);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const buf = await resp.arrayBuffer();
+        parts.push(buf);
+        ok = true;
+        break;
+      } catch (e) {
+        lastError = e instanceof Error ? e : new Error(String(e));
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    }
+
+    if (!ok) {
+      throw new Error(`Failed to fetch FLV segment ${i + 1}/${segmentUrls.length}: ${lastError?.message}`);
+    }
+  }
+
+  const totalSize = parts.reduce((s, p) => s + p.byteLength, 0);
+  const output = new Uint8Array(totalSize);
+  let offset = 0;
+  for (const part of parts) {
+    output.set(new Uint8Array(part), offset);
+    offset += part.byteLength;
+  }
+
+  return output.buffer;
+}
