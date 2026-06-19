@@ -385,7 +385,9 @@ async function handleDownloadMux(videoInfo: {
 }
 
 chrome.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
+  console.log('[MediaDL] content script onMessage:', msg.type);
   if (msg.type === 'DO_DOWNLOAD_MUX') {
+    console.log('[MediaDL] DO_DOWNLOAD_MUX received:', msg.videoInfo?.filename, msg.videoInfo?.url?.slice(0, 60));
     handleDownloadMux(msg.videoInfo);
     sendResponse({ ok: true });
     return true;

@@ -279,15 +279,33 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
       return 'mp4';
     }
 
-    const pageTitle = document.title || 'video';
+    function getBaseName(url: string): string {
+      try {
+        const pathname = new URL(url, location.href).pathname;
+        const last = pathname.split('/').pop() || '';
+        // Strip extension and query params (already handled by URL), keep only the name part
+        const dotIdx = last.lastIndexOf('.');
+        if (dotIdx > 0) return last.substring(0, dotIdx);
+        return last || 'video';
+      } catch { return 'video'; }
+    }
+
+    // Use og:title for better naming, fall back to URL basename
+    const ogTitle = (document.querySelector('meta[property="og:title"]') as HTMLMetaElement)?.content || '';
+    const pageTitle = ogTitle.replace(/[/\\:*?"<>|]/g, '_').trim() || document.title.replace(/[/\\:*?"<>|]/g, '_').trim() || 'video';
+
+    console.log('[MediaDL] generic scan pageTitle:', pageTitle);
 
     document.querySelectorAll('video').forEach((video, idx) => {
       const src = video.src || video.getAttribute('data-src') || '';
       if (src && /^https?:\/\//.test(src) && !src.startsWith('blob:')) {
         const ext = getExtensionFromUrl(src);
+        const baseName = getBaseName(src);
+        const fname = pageTitle.length < 50 ? `${pageTitle}_${baseName}.${ext}` : `${baseName}.${ext}`;
+        console.log('[MediaDL] generic video found:', fname, src.slice(0, 80));
         videos.push({
           url: src,
-          filename: `${pageTitle}_${idx + 1}.${ext}`,
+          filename: fname,
           extension: ext,
           fileSize: 0,
           duration: Math.round(video.duration || 0),
@@ -309,9 +327,12 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
             : type.includes('webm') ? 'webm'
             : type.includes('ogg') ? 'ogg'
             : getExtensionFromUrl(s);
+          const baseName = getBaseName(s);
+          const fname = pageTitle.length < 50 ? `${pageTitle}_${baseName}.${ext}` : `${baseName}.${ext}`;
+          console.log('[MediaDL] generic video found (source):', fname, s.slice(0, 80));
           videos.push({
             url: s,
-            filename: `${pageTitle}_${idx + 1}_${sIdx + 1}.${ext}`,
+            filename: fname,
             extension: ext,
             fileSize: 0,
             duration: Math.round(video.duration || 0),

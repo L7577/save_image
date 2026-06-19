@@ -62,6 +62,7 @@ chrome.runtime.onMessage.addListener(
       console.log('[BG] DOWNLOAD_VIDEO:', filename);
 
       if (isSimpleMp4(videoInfo)) {
+        console.log('[BG] DOWNLOAD_VIDEO simple MP4:', videoInfo.url?.slice(0, 100), '→', filename);
         const opts: chrome.downloads.DownloadOptions = {
           url: videoInfo.url,
           filename: filename.replace(/[\\:*?"<>|]/g, '_'),
@@ -71,18 +72,25 @@ chrome.runtime.onMessage.addListener(
           .then((id) => {
             console.log('[BG] video download ok:', id);
             sendResponse({ ok: true, status: 'complete' });
+            chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' }).catch(() => {});
           })
           .catch((e) => {
             console.error('[BG] video download err:', e);
             sendResponse({ ok: false, error: String(e) });
+            chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: String(e) }).catch(() => {});
           });
       } else {
+        console.log('[BG] DOWNLOAD_VIDEO DASH/FLV, delegating to content script...');
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
           const tabId = tabs[0]?.id;
+          console.log('[BG] active tabId:', tabId, 'url:', tabs[0]?.url?.slice(0, 80));
           if (!tabId) {
+            console.error('[BG] no active tab!');
             sendResponse({ ok: false, error: 'No active tab' });
+            chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: 'No active tab' }).catch(() => {});
             return;
           }
+          console.log('[BG] sending DO_DOWNLOAD_MUX to tab', tabId);
           chrome.tabs.sendMessage(tabId, {
             type: 'DO_DOWNLOAD_MUX',
             videoInfo: {
@@ -94,9 +102,11 @@ chrome.runtime.onMessage.addListener(
             },
           }, (resp) => {
             if (chrome.runtime.lastError) {
-              console.error('[BG] sendMessage err:', chrome.runtime.lastError.message);
+              console.error('[BG] sendMessage to tab failed:', chrome.runtime.lastError.message);
               sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+              chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
             } else {
+              console.log('[BG] DO_DOWNLOAD_MUX delivered, resp:', resp);
               sendResponse({ ok: true, status: 'downloading' });
             }
           });

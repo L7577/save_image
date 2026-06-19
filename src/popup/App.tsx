@@ -58,7 +58,9 @@ const App: React.FC = () => {
     } else {
       // Video download
       const sel = videoCtx.videos.find((v) => v.url === videoCtx.selectedUrl);
+      console.log('[Popup] handleDownload video:', sel?.filename, sel?.url?.slice(0, 80));
       if (!sel) {
+        console.warn('[Popup] no video selected!');
         setDownloading(false);
         return;
       }
@@ -68,16 +70,21 @@ const App: React.FC = () => {
         videoInfo: sel,
         filename: `${dir}/${sel.filename}`,
       }, (response) => {
+        console.log('[Popup] DOWNLOAD_VIDEO response:', response, chrome.runtime.lastError?.message);
         if (chrome.runtime.lastError) {
+          console.error('[Popup] sendMessage error:', chrome.runtime.lastError.message);
           setVideoStatus('error');
           setDownloading(false);
           return;
         }
         if (!response?.ok) {
+          console.error('[Popup] DOWNLOAD_VIDEO failed:', response?.error);
           setVideoStatus('error');
           setDownloading(false);
         }
       });
+      // Don't clear downloading here — VIDEO_STATUS listener handles it
+      return;
     }
     setTimeout(() => setDownloading(false), 1000);
   }, [downloading, activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedUrl, subDirectory]);
