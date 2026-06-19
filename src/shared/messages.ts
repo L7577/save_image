@@ -353,11 +353,14 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
   const dash = inner.dash || result.dash;
   const durl = inner.durl || result.durl;
 
-  let title = inner.title || '';
+  let title = (inner.title || '').replace(/[/\\:*?"<>|]/g, '_').trim();
   if (!title) {
     const m = document.querySelector('meta[property="og:title"]');
     title = (m?.getAttribute('content') || 'bilibili_video').replace(/[/\\:*?"<>|]/g, '_').trim();
   }
+  // Strip B站 site suffixes from og:title: "视频标题_哔哩哔哩_bilibili" → "视频标题"
+  title = title.replace(/_哔哩哔哩.*$/, '').replace(/_bilibili.*$/i, '').trim();
+  if (!title) title = 'bilibili_video';
   const dur = Math.round((inner.timelength || result.timelength || 0) / 1000);
   const poster = (document.querySelector('meta[property="og:image"]') as HTMLMetaElement)?.content || '';
 
@@ -376,10 +379,9 @@ async function scanPageVideos(): Promise<VideoInfo[]> {
       for (const vt of dv) {
         const vUrl: string = vt.baseUrl || '';
         if (!vUrl) continue;
-        const codec = (vt.codecs || '').includes('av1') ? 'AV1' : (vt.codecs || '').includes('avc') ? 'H.264' : '';
         const h = vt.height || 0;
-        const fps = vt.frameRate || '';
-        const label = [codec, h + 'p', fps ? fps + 'fps' : ''].filter(Boolean).join(' ');
+        const fps = vt.frameRate ? Math.round(parseFloat(String(vt.frameRate))) + 'fps' : '';
+        const label = [h + 'p', fps].filter(Boolean).join(' ');
         const vBr = vt.bandwidth || 0;
         const aBr = bestAudio?.bandwidth || 0;
 
