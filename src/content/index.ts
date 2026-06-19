@@ -329,3 +329,65 @@ async function fetchAndConcatFlv(segmentUrls: string[]): Promise<ArrayBuffer> {
 
   return output.buffer;
 }
+
+// ================================================================
+// Content script message listener for DO_DOWNLOAD_MUX
+// ================================================================
+
+async function handleDownloadMux(videoInfo: {
+  url: string;
+  audioUrl?: string;
+  segments?: string[];
+  filename: string;
+  extension: string;
+}): Promise<void> {
+  console.log('[MediaDL] downloadAndMux start:', videoInfo.filename);
+
+  try {
+    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'downloading' });
+
+    let resultBuf: ArrayBuffer;
+
+    if (videoInfo.segments && videoInfo.segments.length > 0) {
+      resultBuf = await fetchAndConcatFlv(videoInfo.segments);
+    } else if (videoInfo.audioUrl) {
+      const videoResp = await fetch(videoInfo.url);
+      if (!videoResp.ok) throw new Error(`Video fetch failed: HTTP ${videoResp.status}`);
+      const videoBuf = await videoResp.arrayBuffer();
+
+      const audioResp = await fetch(videoInfo.audioUrl);
+      if (!audioResp.ok) throw new Error(`Audio fetch failed: HTTP ${audioResp.status}`);
+      const audioBuf = await audioResp.arrayBuffer();
+
+      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'merging' });
+
+      resultBuf = muxDashVideoAudio(videoBuf, audioBuf);
+    } else {
+      throw new Error('Not a DASH or FLV video — use direct download');
+    }
+
+    const dataArray = Array.from(new Uint8Array(resultBuf));
+    const mimeType = videoInfo.extension === 'flv' ? 'video/x-flv' : 'video/mp4';
+
+    chrome.runtime.sendMessage({
+      type: 'DOWNLOAD_VIDEO_DATA',
+      data: dataArray,
+      filename: videoInfo.filename,
+      mimeType,
+    });
+
+    console.log('[MediaDL] downloadAndMux complete:', videoInfo.filename, `(${(resultBuf.byteLength / 1048576).toFixed(1)}MB)`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[MediaDL] downloadAndMux error:', msg);
+    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: msg });
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
+  if (msg.type === 'DO_DOWNLOAD_MUX') {
+    handleDownloadMux(msg.videoInfo);
+    sendResponse({ ok: true });
+    return true;
+  }
+});
