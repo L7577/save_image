@@ -164,23 +164,39 @@ function muxDashVideoAudio(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayB
   const videoMvex = findBox(videoView, moovDataStart, 'mvex', moovDataSize);
   const audioMvex = findBox(audioView, audioMoov.offset + audioMoov.headerSize, 'mvex', audioMoov.size - audioMoov.headerSize);
 
-  let videoTrexBox: BoxInfo | null = null;
   let audioTrexBox: BoxInfo | null = null;
-  if (videoMvex) {
-    videoTrexBox = findBox(videoView, videoMvex.offset + videoMvex.headerSize, 'trex', videoMvex.size - videoMvex.headerSize);
-  }
   if (audioMvex) {
     audioTrexBox = findBox(audioView, audioMvex.offset + audioMvex.headerSize, 'trex', audioMvex.size - audioMvex.headerSize);
   }
 
-  const audioTrakData = extractBoxData(audioBuf, audioTrak);
-  const audioTrexData = audioTrexBox ? extractBoxData(audioBuf, audioTrexBox) : null;
+  // Remap track IDs in individual components BEFORE assembly
+  let vTrakData: ArrayBuffer = extractBoxData(videoBuf, videoTrak);
+  let aTrakData: ArrayBuffer = extractBoxData(audioBuf, audioTrak);
+  let aTrexData: ArrayBuffer | null = audioTrexBox ? extractBoxData(audioBuf, audioTrexBox) : null;
 
-  const videoMoovInnerSize = videoMoov.size - videoMoov.headerSize;
-  const extraSize = audioTrakData.byteLength + (audioTrexData ? audioTrexData.byteLength : 0);
-  const newMoovInnerSize = videoMoovInnerSize + extraSize;
+  if (videoTrackId !== 1) {
+    vTrakData = remapTrackIds(vTrakData, videoTrackId, 1);
+  }
+  if (audioTrackId !== 2) {
+    aTrakData = remapTrackIds(aTrakData, audioTrackId, 2);
+    if (aTrexData) aTrexData = remapTrackIds(aTrexData, audioTrackId, 2);
+  }
 
-  const totalMoovSize = 8 + newMoovInnerSize;
+  // Extract mvhd from video moov (unchanged)
+  const videoMvhd = findBox(videoView, moovDataStart, 'mvhd', moovDataSize);
+  const mvhdData: ArrayBuffer = videoMvhd ? extractBoxData(videoBuf, videoMvhd) : new ArrayBuffer(0);
+
+  // Video mvex inner (mehd + trex), used unchanged
+  const vMvexInnerOff = videoMvex ? videoMvex.offset + videoMvex.headerSize : 0;
+  const vMvexInnerSize = videoMvex ? videoMvex.size - videoMvex.headerSize : 0;
+
+  // Build new mvex = original mvex inner + audio trex
+  const newMvexInner = vMvexInnerSize + (aTrexData ? aTrexData.byteLength : 0);
+  const newMvexTotal = 8 + newMvexInner;
+
+  // Build new moov: mvhd + video_trak(remapped) + audio_trak(remapped) + new_mvex
+  const newMoovInner = mvhdData.byteLength + vTrakData.byteLength + aTrakData.byteLength + newMvexTotal;
+  const totalMoovSize = 8 + newMoovInner;
   const moovOut = new Uint8Array(totalMoovSize);
   const moovWriter = new DataView(moovOut.buffer, moovOut.byteOffset, moovOut.byteLength);
 
@@ -190,25 +206,27 @@ function muxDashVideoAudio(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayB
   moovWriter.setUint8(6, 'o'.charCodeAt(0));
   moovWriter.setUint8(7, 'v'.charCodeAt(0));
 
-  const videoMoovInner = new Uint8Array(videoBuf, videoMoov.offset + videoMoov.headerSize, videoMoovInnerSize);
-  moovOut.set(videoMoovInner, 8);
+  let writeOff = 8;
+  moovOut.set(new Uint8Array(mvhdData), writeOff); writeOff += mvhdData.byteLength;
+  moovOut.set(new Uint8Array(vTrakData), writeOff); writeOff += vTrakData.byteLength;
+  moovOut.set(new Uint8Array(aTrakData), writeOff); writeOff += aTrakData.byteLength;
 
-  let writeOff = 8 + videoMoovInnerSize;
-  moovOut.set(new Uint8Array(audioTrakData), writeOff);
-  writeOff += audioTrakData.byteLength;
+  // Write new mvex box
+  const mvexWriter = new DataView(moovOut.buffer, moovOut.byteOffset + writeOff, newMvexTotal);
+  mvexWriter.setUint32(0, newMvexTotal, false);
+  mvexWriter.setUint8(4, 'm'.charCodeAt(0));
+  mvexWriter.setUint8(5, 'v'.charCodeAt(0));
+  mvexWriter.setUint8(6, 'e'.charCodeAt(0));
+  mvexWriter.setUint8(7, 'x'.charCodeAt(0));
+  if (videoMvex) {
+    moovOut.set(new Uint8Array(videoBuf, vMvexInnerOff, vMvexInnerSize), writeOff + 8);
+  }
+  if (aTrexData) {
+    moovOut.set(new Uint8Array(aTrexData), writeOff + 8 + vMvexInnerSize);
+  }
+  writeOff += newMvexTotal;
 
-  if (audioTrexData) {
-    moovOut.set(new Uint8Array(audioTrexData), writeOff);
-    writeOff += audioTrexData.byteLength;
-  }
-
-  let moovBuf: ArrayBuffer = moovOut.buffer.slice(moovOut.byteOffset, moovOut.byteOffset + moovOut.byteLength);
-  if (videoTrackId !== 1) {
-    moovBuf = remapTrackIds(moovBuf, videoTrackId, 1);
-  }
-  if (audioTrackId !== 2) {
-    moovBuf = remapTrackIds(moovBuf, audioTrackId, 2);
-  }
+  const moovBuf: ArrayBuffer = moovOut.buffer.slice(moovOut.byteOffset, moovOut.byteOffset + moovOut.byteLength);
 
   // Collect fragments
   interface Fragment {
