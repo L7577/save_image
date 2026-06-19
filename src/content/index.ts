@@ -140,14 +140,16 @@ async function handleDownloadMux(videoInfo: {
     }
 
     // DASH: fetch video+audio then mux via mp4box.js
+    // Set Referer for B站 CDN (needed in ISOLATED world; harmless in MAIN world)
+    const ref = document.URL || 'https://www.bilibili.com';
     console.log('[MediaDL] fetching video m4s:', videoUrl.slice(0,80));
-    const videoResp = await fetch(videoUrl);
+    const videoResp = await fetch(videoUrl, { headers: { Referer: ref } });
     if (!videoResp.ok) throw new Error(`Video fetch: HTTP ${videoResp.status}`);
     const vBuf = await videoResp.arrayBuffer();
     console.log('[MediaDL] video fetched:', (vBuf.byteLength / 1048576).toFixed(1), 'MB');
 
     console.log('[MediaDL] fetching audio m4s:', audioUrl.slice(0,80));
-    const audioResp = await fetch(audioUrl);
+    const audioResp = await fetch(audioUrl, { headers: { Referer: ref } });
     if (!audioResp.ok) throw new Error(`Audio fetch: HTTP ${audioResp.status}`);
     const aBuf = await audioResp.arrayBuffer();
     console.log('[MediaDL] audio fetched:', (aBuf.byteLength / 1048576).toFixed(1), 'MB');

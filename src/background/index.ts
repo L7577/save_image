@@ -118,7 +118,7 @@ chrome.runtime.onMessage.addListener(
               chrome.scripting.executeScript({
                 target: { tabId },
                 files: [csFile],
-                world: 'MAIN',
+                world: 'ISOLATED',
               }).then(() => {
                 console.log('[BG] content script injected, retrying sendMessage');
                 chrome.tabs.sendMessage(tabId, payload, (resp2) => {
