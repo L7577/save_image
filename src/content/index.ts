@@ -133,3 +133,156 @@ function remapTrackIds(buffer: ArrayBuffer, oldId: number, newId: number): Array
   walk(0, buffer.byteLength);
   return out.buffer;
 }
+
+// ================================================================
+// DASH video+audio muxing
+// ================================================================
+
+function muxDashVideoAudio(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayBuffer {
+  const videoView = new DataView(videoBuf);
+  const audioView = new DataView(audioBuf);
+
+  const ftyp = findBox(videoView, 0, 'ftyp');
+  if (!ftyp) throw new Error('Video m4s missing ftyp box');
+
+  const videoMoov = findBox(videoView, 0, 'moov');
+  const audioMoov = findBox(audioView, 0, 'moov');
+  if (!videoMoov) throw new Error('Video m4s missing moov box');
+  if (!audioMoov) throw new Error('Audio m4s missing moov box');
+
+  const moovDataStart = videoMoov.offset + videoMoov.headerSize;
+  const moovDataSize = videoMoov.size - videoMoov.headerSize;
+
+  const videoTrak = findBox(videoView, moovDataStart, 'trak', moovDataSize);
+  const audioTrak = findBox(audioView, audioMoov.offset + audioMoov.headerSize, 'trak', audioMoov.size - audioMoov.headerSize);
+  if (!videoTrak) throw new Error('Video m4s moov missing trak');
+  if (!audioTrak) throw new Error('Audio m4s moov missing trak');
+
+  const videoTrackId = readTkhdTrackId(videoView, videoTrak);
+  const audioTrackId = readTkhdTrackId(audioView, audioTrak);
+
+  const videoMvex = findBox(videoView, moovDataStart, 'mvex', moovDataSize);
+  const audioMvex = findBox(audioView, audioMoov.offset + audioMoov.headerSize, 'mvex', audioMoov.size - audioMoov.headerSize);
+
+  let videoTrexBox: BoxInfo | null = null;
+  let audioTrexBox: BoxInfo | null = null;
+  if (videoMvex) {
+    videoTrexBox = findBox(videoView, videoMvex.offset + videoMvex.headerSize, 'trex', videoMvex.size - videoMvex.headerSize);
+  }
+  if (audioMvex) {
+    audioTrexBox = findBox(audioView, audioMvex.offset + audioMvex.headerSize, 'trex', audioMvex.size - audioMvex.headerSize);
+  }
+
+  const audioTrakData = extractBoxData(audioBuf, audioTrak);
+  const audioTrexData = audioTrexBox ? extractBoxData(audioBuf, audioTrexBox) : null;
+
+  const videoMoovInnerSize = videoMoov.size - videoMoov.headerSize;
+  const extraSize = audioTrakData.byteLength + (audioTrexData ? audioTrexData.byteLength : 0);
+  const newMoovInnerSize = videoMoovInnerSize + extraSize;
+
+  const totalMoovSize = 8 + newMoovInnerSize;
+  const moovOut = new Uint8Array(totalMoovSize);
+  const moovWriter = new DataView(moovOut.buffer, moovOut.byteOffset, moovOut.byteLength);
+
+  moovWriter.setUint32(0, totalMoovSize, false);
+  moovWriter.setUint8(4, 'm'.charCodeAt(0));
+  moovWriter.setUint8(5, 'o'.charCodeAt(0));
+  moovWriter.setUint8(6, 'o'.charCodeAt(0));
+  moovWriter.setUint8(7, 'v'.charCodeAt(0));
+
+  const videoMoovInner = new Uint8Array(videoBuf, videoMoov.offset + videoMoov.headerSize, videoMoovInnerSize);
+  moovOut.set(videoMoovInner, 8);
+
+  let writeOff = 8 + videoMoovInnerSize;
+  moovOut.set(new Uint8Array(audioTrakData), writeOff);
+  writeOff += audioTrakData.byteLength;
+
+  if (audioTrexData) {
+    moovOut.set(new Uint8Array(audioTrexData), writeOff);
+    writeOff += audioTrexData.byteLength;
+  }
+
+  let moovBuf: ArrayBuffer = moovOut.buffer.slice(moovOut.byteOffset, moovOut.byteOffset + moovOut.byteLength);
+  if (videoTrackId !== 1) {
+    moovBuf = remapTrackIds(moovBuf, videoTrackId, 1);
+  }
+  if (audioTrackId !== 2) {
+    moovBuf = remapTrackIds(moovBuf, audioTrackId, 2);
+  }
+
+  // Collect fragments
+  interface Fragment {
+    data: ArrayBuffer;
+    baseTime: number;
+    isVideo: boolean;
+  }
+  const fragments: Fragment[] = [];
+
+  const videoFragStart = videoMoov.offset + videoMoov.size;
+  let videoFragOff = videoFragStart;
+  while (videoFragOff + 8 <= videoBuf.byteLength) {
+    const box = readBoxHeader(videoView, videoFragOff);
+    if (!box) break;
+    if (box.type === 'moof') {
+      const trafStart = box.offset + box.headerSize;
+      const trafSize = box.size - box.headerSize;
+      const tfdt = findBox(videoView, trafStart, 'tfdt', trafSize);
+      const baseTime = tfdt ? readTfdtBaseTime(videoView, tfdt) : 0;
+      const mdat = readBoxHeader(videoView, box.offset + box.size);
+      const fragEnd = mdat && mdat.type === 'mdat' ? mdat.offset + mdat.size : box.offset + box.size;
+      const fragData = videoBuf.slice(box.offset, fragEnd);
+      fragments.push({ data: fragData, baseTime, isVideo: true });
+      videoFragOff = fragEnd;
+    } else {
+      videoFragOff = box.offset + box.size;
+    }
+  }
+
+  const audioFragStart = audioMoov.offset + audioMoov.size;
+  let audioFragOff = audioFragStart;
+  while (audioFragOff + 8 <= audioBuf.byteLength) {
+    const box = readBoxHeader(audioView, audioFragOff);
+    if (!box) break;
+    if (box.type === 'moof') {
+      const trafStart = box.offset + box.headerSize;
+      const trafSize = box.size - box.headerSize;
+      const tfdt = findBox(audioView, trafStart, 'tfdt', trafSize);
+      const baseTime = tfdt ? readTfdtBaseTime(audioView, tfdt) : 0;
+      const mdat = readBoxHeader(audioView, box.offset + box.size);
+      const fragEnd = mdat && mdat.type === 'mdat' ? mdat.offset + mdat.size : box.offset + box.size;
+      const fragData = audioBuf.slice(box.offset, fragEnd);
+      fragments.push({ data: fragData, baseTime, isVideo: false });
+      audioFragOff = fragEnd;
+    } else {
+      audioFragOff = box.offset + box.size;
+    }
+  }
+
+  fragments.sort((a, b) => a.baseTime - b.baseTime);
+
+  const remappedFragments = fragments.map((frag) => {
+    let buf = frag.data;
+    const targetId = frag.isVideo ? 1 : 2;
+    const sourceId = frag.isVideo
+      ? (videoTrackId !== 1 ? videoTrackId : 1)
+      : (audioTrackId !== 2 ? audioTrackId : 2);
+    if (sourceId !== targetId) {
+      buf = remapTrackIds(buf, sourceId, targetId);
+    }
+    return buf;
+  });
+
+  const ftypData = extractBoxData(videoBuf, ftyp);
+  const totalSize = ftypData.byteLength + moovBuf.byteLength
+    + remappedFragments.reduce((s, f) => s + f.byteLength, 0);
+
+  const output = new Uint8Array(totalSize);
+  let outOff = 0;
+  output.set(new Uint8Array(ftypData), outOff); outOff += ftypData.byteLength;
+  output.set(new Uint8Array(moovBuf), outOff); outOff += moovBuf.byteLength;
+  for (const frag of remappedFragments) {
+    output.set(new Uint8Array(frag), outOff); outOff += frag.byteLength;
+  }
+
+  return output.buffer;
+}
