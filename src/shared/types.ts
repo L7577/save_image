@@ -45,9 +45,15 @@ export interface NetworkImageEntry {
 }
 
 /** Union type for all background messages */
-export type BgMessage = NetworkImagesRequest | { type: 'DOWNLOAD_URL'; url: string; filename?: string };
+export type BgMessage =
+  | NetworkImagesRequest
+  | { type: 'DOWNLOAD_URL'; url: string; filename?: string }
+  | { type: 'DOWNLOAD_VIDEO'; videoInfo: VideoInfo; filename: string }
+  | { type: 'DOWNLOAD_VIDEO_DATA'; data: number[]; filename: string; mimeType: string }
+  | { type: 'VIDEO_STATUS'; status: 'downloading' | 'merging' | 'complete' | 'error'; error?: string };
+
 /** Union type for all content script messages */
-export type CsMessage = ScanRequest;
+export type CsMessage = ScanRequest | { type: 'DO_DOWNLOAD_MUX'; videoInfo: VideoInfo; filename: string };
 
 // ================================================================
 // Video types (independent from ImageInfo system)
