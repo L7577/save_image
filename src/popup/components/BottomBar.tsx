@@ -8,13 +8,21 @@ interface BottomBarProps {
   onDownload: () => void;
   downloading: boolean;
   activeTab?: 'image' | 'video';
+  statusText?: string | null;
 }
 
 export const BottomBar: React.FC<BottomBarProps> = ({
-  selectedCount, subDirectory, onSubDirectoryChange, onDownload, downloading, activeTab = 'image',
+  selectedCount, subDirectory, onSubDirectoryChange, onDownload, downloading, activeTab = 'image', statusText,
 }) => {
   const unit = activeTab === 'video' ? '个' : '张';
-  const label = activeTab === 'video' ? '📋 复制 yt-dlp 命令' : '📥 下载选中图片';
+  const defaultLabel = activeTab === 'video' ? '📥 下载视频' : '📥 下载选中图片';
+  const displayLabel = downloading && statusText
+    ? (statusText === 'downloading' ? '⬇️ 下载中...'
+      : statusText === 'merging' ? '🔄 合并中...'
+      : statusText === 'error' ? '❌ 下载失败'
+      : '✅ 下载完成')
+    : downloading ? '下载中...'
+    : defaultLabel;
   return (
     <div className={styles.container}>
       <span className={styles.selectedCount}>已选 {selectedCount} {unit}</span>
@@ -23,7 +31,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         <input id="subdir" type="text" value={subDirectory} onChange={(e) => onSubDirectoryChange(e.target.value)} placeholder="默认下载目录" />
       </div>
       <button className={styles.downloadButton} disabled={selectedCount === 0 || downloading} onClick={onDownload}>
-        {downloading ? '下载中...' : label}
+        {displayLabel}
       </button>
     </div>
   );

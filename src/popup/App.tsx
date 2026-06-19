@@ -30,6 +30,7 @@ const App: React.FC = () => {
 
   const [subDirectory, setSubDirectory] = useState('');
   const [downloading, setDownloading] = useState(false);
+  const [videoStatus, setVideoStatus] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<ImageInfo | null>(null);
 
   // Default subdirectory from active tab
@@ -55,20 +56,46 @@ const App: React.FC = () => {
         chrome.runtime.sendMessage({ type: 'DOWNLOAD_URL', url: img.url, filename: `${dir}/${img.filename}` });
       }
     } else {
-      // Video: copy yt-dlp command to clipboard
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const url = tabs[0]?.url || '';
-        const cmd = `yt-dlp "${url}"`;
-        navigator.clipboard.writeText(cmd).then(() => {
-          console.log('[MediaDL] copied:', cmd);
-        }).catch(() => {
-          // Fallback: show in new tab
-          chrome.tabs.create({ url, active: false });
-        });
+      // Video download
+      const sel = videoCtx.videos.find((v) => v.url === videoCtx.selectedUrl);
+      if (!sel) {
+        setDownloading(false);
+        return;
+      }
+      setVideoStatus('downloading');
+      chrome.runtime.sendMessage({
+        type: 'DOWNLOAD_VIDEO',
+        videoInfo: sel,
+        filename: `${dir}/${sel.filename}`,
+      }, (response) => {
+        if (chrome.runtime.lastError) {
+          setVideoStatus('error');
+          setDownloading(false);
+          return;
+        }
+        if (!response?.ok) {
+          setVideoStatus('error');
+          setDownloading(false);
+        }
       });
     }
     setTimeout(() => setDownloading(false), 1000);
   }, [downloading, activeTab, imageCtx.images, imageCtx.selectedIds, videoCtx.videos, videoCtx.selectedUrl, subDirectory]);
+
+  // Listen for video download status updates from background SW
+  React.useEffect(() => {
+    const listener = (msg: any) => {
+      if (msg.type === 'VIDEO_STATUS') {
+        console.log('[Popup] VIDEO_STATUS:', msg.status, msg.error || '');
+        setVideoStatus(msg.status);
+        if (msg.status === 'complete' || msg.status === 'error') {
+          setDownloading(false);
+        }
+      }
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => { chrome.runtime.onMessage.removeListener(listener); };
+  }, []);
 
   if ('loading' in ctx && ctx.loading) {
     return <EmptyState type="empty" message="正在扫描..." />;
@@ -114,7 +141,8 @@ const App: React.FC = () => {
       )}
       {previewImage && <ImagePreview image={previewImage} onClose={() => setPreviewImage(null)} />}
       <BottomBar selectedCount={activeTab === 'image' ? selIds.size : (videoCtx.selectedUrl ? 1 : 0)} subDirectory={subDirectory} onSubDirectoryChange={setSubDirectory}
-        onDownload={handleDownload} downloading={downloading} activeTab={activeTab} />
+        onDownload={handleDownload} downloading={downloading} activeTab={activeTab}
+        statusText={activeTab === 'video' ? videoStatus : undefined} />
     </>
   );
 };
