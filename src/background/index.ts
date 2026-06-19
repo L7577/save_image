@@ -32,6 +32,125 @@ function isSimpleMp4(info: { segments?: string[]; audioUrl?: string }): boolean 
   return (!info.segments || info.segments.length === 0) && !info.audioUrl;
 }
 
+/**
+ * Self-contained DASH/FLV download + mux function injected via executeScript.
+ * MUST be fully self-contained (no external references) for serialization.
+ */
+function injectedDownloadAndMux(videoInfo: {
+  url: string; audioUrl?: string; segments?: string[];
+  filename: string; extension: string;
+}): void {
+  // ===== ISOBMFF utilities (inline) =====
+  interface BoxInfo { offset: number; size: number; type: string; headerSize: number; }
+  function rdU32(v: DataView, o: number): number { return v.getUint32(o, false); }
+  function rdBox(v: DataView, o: number): BoxInfo | null {
+    if (o + 8 > v.byteLength) return null;
+    let s = rdU32(v, o);
+    const t = String.fromCharCode(v.getUint8(o+4), v.getUint8(o+5), v.getUint8(o+6), v.getUint8(o+7));
+    let hs = 8;
+    if (s === 1) { if (o+16>v.byteLength) return null; s = rdU32(v,o+8)*4294967296+rdU32(v,o+12); hs=16; }
+    else if (s===0) s = v.byteLength - o;
+    return {offset:o,size:s,type:t,headerSize:hs};
+  }
+  function fndBox(v: DataView, start: number, typ: string, sz?: number): BoxInfo | null {
+    const end = sz!==undefined ? start+sz : v.byteLength;
+    let o = start;
+    while (o+8<=end) { const b = rdBox(v,o); if (!b||b.offset+b.size>end) break; if (b.type===typ) return b; o=b.offset+b.size; }
+    return null;
+  }
+  function extBox(buf: ArrayBuffer, b: BoxInfo): ArrayBuffer { return buf.slice(b.offset, b.offset+b.size); }
+  function rdTfdt(v: DataView, b: BoxInfo): number {
+    if (v.getUint8(b.offset+b.headerSize)===1) { const hi=rdU32(v,b.offset+b.headerSize+4),lo=rdU32(v,b.offset+b.headerSize+8); return hi*4294967296+lo; }
+    return rdU32(v,b.offset+b.headerSize+4);
+  }
+  function rdTkhd(v: DataView, b: BoxInfo): number { const ver=v.getUint8(b.offset+b.headerSize); const idO=b.offset+b.headerSize+4+(ver===1?16:8); return rdU32(v,idO); }
+  function remapID(buf: ArrayBuffer, oldId: number, newId: number): ArrayBuffer {
+    const view = new DataView(buf); const out = new Uint8Array(buf); const w = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    function walk(start: number, size: number) {
+      let o=start; const end=start+size;
+      while (o+8<=end) { const b=rdBox(view,o); if(!b||b.offset+b.size>end) break;
+        const dOff=b.offset+b.headerSize; const isT=b.type==='tkhd'||b.type==='trex'||b.type==='tfhd';
+        if (isT&&rdU32(view,dOff+4)===oldId) w.setUint32(dOff+4,newId,false);
+        if (['moov','trak','mdia','minf','stbl','mvex','moof','traf'].includes(b.type)) walk(b.offset+b.headerSize,b.size-b.headerSize);
+        o=b.offset+b.size; }
+    }
+    walk(0,buf.byteLength); return out.buffer;
+  }
+
+  // ===== DASH mux =====
+  function muxDash(vBuf: ArrayBuffer, aBuf: ArrayBuffer): ArrayBuffer {
+    const vv=new DataView(vBuf), av=new DataView(aBuf);
+    const ftyp=fndBox(vv,0,'ftyp'); if(!ftyp) throw new Error('missing ftyp');
+    const vMoov=fndBox(vv,0,'moov'), aMoov=fndBox(av,0,'moov'); if(!vMoov||!aMoov) throw new Error('missing moov');
+    const vTrak=fndBox(vv,vMoov.offset+vMoov.headerSize,'trak',vMoov.size-vMoov.headerSize);
+    const aTrak=fndBox(av,aMoov.offset+aMoov.headerSize,'trak',aMoov.size-aMoov.headerSize);
+    if(!vTrak||!aTrak) throw new Error('missing trak');
+    const vTid=rdTkhd(vv,vTrak), aTid=rdTkhd(av,aTrak);
+    const vMvex=fndBox(vv,vMoov.offset+vMoov.headerSize,'mvex',vMoov.size-vMoov.headerSize);
+    const aMvex=fndBox(av,aMoov.offset+aMoov.headerSize,'mvex',aMoov.size-aMoov.headerSize);
+    let vTrex: BoxInfo|null=null, aTrex: BoxInfo|null=null;
+    if(vMvex) vTrex=fndBox(vv,vMvex.offset+vMvex.headerSize,'trex',vMvex.size-vMvex.headerSize);
+    if(aMvex) aTrex=fndBox(av,aMvex.offset+aMvex.headerSize,'trex',aMvex.size-aMvex.headerSize);
+    const aTrakD=extBox(aBuf,aTrak), aTrexD=aTrex?extBox(aBuf,aTrex):null;
+    const vMoovIn=vMoov.size-vMoov.headerSize, xtra=aTrakD.byteLength+(aTrexD?aTrexD.byteLength:0);
+    const tMoov=8+vMoovIn+xtra; const mo=new Uint8Array(tMoov); const mw=new DataView(mo.buffer,mo.byteOffset,mo.byteLength);
+    mw.setUint32(0,tMoov,false); mw.setUint8(4,109); mw.setUint8(5,111); mw.setUint8(6,111); mw.setUint8(7,118);
+    mo.set(new Uint8Array(vBuf,vMoov.offset+vMoov.headerSize,vMoovIn),8);
+    let wOff=8+vMoovIn; mo.set(new Uint8Array(aTrakD),wOff); wOff+=aTrakD.byteLength; if(aTrexD){mo.set(new Uint8Array(aTrexD),wOff); wOff+=aTrexD.byteLength;}
+    let moBuf: ArrayBuffer=mo.buffer.slice(mo.byteOffset,mo.byteOffset+mo.byteLength);
+    if(vTid!==1) moBuf=remapID(moBuf,vTid,1); if(aTid!==2) moBuf=remapID(moBuf,aTid,2);
+    interface Fr { data: ArrayBuffer; base: number; isVid: boolean; }
+    const frs: Fr[]=[];
+    let vo=vMoov.offset+vMoov.size; while(vo+8<=vBuf.byteLength){const b=rdBox(vv,vo); if(!b)break;
+      if(b.type==='moof'){const tf=fndBox(vv,b.offset+b.headerSize,'tfdt',b.size-b.headerSize); const bt=tf?rdTfdt(vv,tf):0;
+        const md=rdBox(vv,b.offset+b.size); const fe=md&&md.type==='mdat'?md.offset+md.size:b.offset+b.size; frs.push({data:vBuf.slice(b.offset,fe),base:bt,isVid:true}); vo=fe;}
+      else vo=b.offset+b.size;}
+    let ao=aMoov.offset+aMoov.size; while(ao+8<=aBuf.byteLength){const b=rdBox(av,ao); if(!b)break;
+      if(b.type==='moof'){const tf=fndBox(av,b.offset+b.headerSize,'tfdt',b.size-b.headerSize); const bt=tf?rdTfdt(av,tf):0;
+        const md=rdBox(av,b.offset+b.size); const fe=md&&md.type==='mdat'?md.offset+md.size:b.offset+b.size; frs.push({data:aBuf.slice(b.offset,fe),base:bt,isVid:false}); ao=fe;}
+      else ao=b.offset+b.size;}
+    frs.sort((a,b)=>a.base-b.base);
+    const remap=frs.map(f=>{let d=f.data;const tid=f.isVid?1:2,sid=f.isVid?(vTid!==1?vTid:1):(aTid!==2?aTid:2); if(sid!==tid) d=remapID(d,sid,tid); return d;});
+    const fdat=extBox(vBuf,ftyp); const ts=fdat.byteLength+moBuf.byteLength+remap.reduce((s,f)=>s+f.byteLength,0);
+    const out=new Uint8Array(ts); let oo=0; out.set(new Uint8Array(fdat),oo); oo+=fdat.byteLength; out.set(new Uint8Array(moBuf),oo); oo+=moBuf.byteLength;
+    for(const f of remap){out.set(new Uint8Array(f),oo); oo+=f.byteLength;} return out.buffer;
+  }
+
+  // ===== FLV concat =====
+  async function fetchFlv(urls: string[]): Promise<ArrayBuffer> {
+    const parts: ArrayBuffer[]=[];
+    for(let i=0;i<urls.length;i++){ let ok=false,le: Error|null=null;
+      for(let a=0;a<3;a++){try{const r=await fetch(urls[i]); if(!r.ok) throw new Error('HTTP '+r.status); parts.push(await r.arrayBuffer()); ok=true; break;}catch(e){le=e instanceof Error?e:new Error(String(e)); if(a<2) await new Promise(rs=>setTimeout(rs,1000));}}
+      if(!ok) throw new Error('FLV seg '+ (i+1)+'/'+urls.length+': '+le?.message); }
+    const ts=parts.reduce((s,p)=>s+p.byteLength,0); const out=new Uint8Array(ts); let o=0;
+    for(const p of parts){out.set(new Uint8Array(p),o); o+=p.byteLength;} return out.buffer;
+  }
+
+  // ===== Main =====
+  (async () => {
+    console.log('[MediaDL] injected downloadAndMux start:', videoInfo.filename);
+    try {
+      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'downloading' });
+      let result: ArrayBuffer;
+      if (videoInfo.segments && videoInfo.segments.length > 0) {
+        result = await fetchFlv(videoInfo.segments);
+      } else if (videoInfo.audioUrl) {
+        const vr = await fetch(videoInfo.url); if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status);
+        const ar = await fetch(videoInfo.audioUrl); if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status);
+        chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'merging' });
+        result = muxDash(await vr.arrayBuffer(), await ar.arrayBuffer());
+      } else { throw new Error('Not DASH or FLV'); }
+      const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
+      chrome.runtime.sendMessage({ type: 'DOWNLOAD_VIDEO_DATA', data: Array.from(new Uint8Array(result)), filename: videoInfo.filename, mimeType: mime });
+      console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename, (result.byteLength/1048576).toFixed(1)+'MB');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('[MediaDL] injected downloadAndMux error:', msg);
+      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: msg });
+    }
+  })();
+}
+
 // --- Handle popup queries ---
 chrome.runtime.onMessage.addListener(
   (msg, _sender, sendResponse) => {
@@ -90,8 +209,8 @@ chrome.runtime.onMessage.addListener(
             chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: 'No active tab' }).catch(() => {});
             return;
           }
-          console.log('[BG] sending DO_DOWNLOAD_MUX to tab', tabId);
-          chrome.tabs.sendMessage(tabId, {
+
+          const payload = {
             type: 'DO_DOWNLOAD_MUX',
             videoInfo: {
               url: videoInfo.url,
@@ -100,11 +219,33 @@ chrome.runtime.onMessage.addListener(
               filename: filename.replace(/[\\:*?"<>|]/g, '_'),
               extension: videoInfo.extension,
             },
-          }, (resp) => {
+          };
+
+          // Try message-based approach first (content script already running)
+          console.log('[BG] trying sendMessage to tab', tabId);
+          chrome.tabs.sendMessage(tabId, payload, (resp) => {
             if (chrome.runtime.lastError) {
-              console.error('[BG] sendMessage to tab failed:', chrome.runtime.lastError.message);
-              sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-              chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
+              console.warn('[BG] sendMessage failed, injecting via executeScript:', chrome.runtime.lastError.message);
+              // Fallback: inject self-contained function into MAIN world
+              chrome.scripting.executeScript({
+                target: { tabId },
+                func: injectedDownloadAndMux,
+                args: [{
+                  url: videoInfo.url,
+                  audioUrl: videoInfo.audioUrl,
+                  segments: videoInfo.segments,
+                  filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+                  extension: videoInfo.extension,
+                }],
+                world: 'MAIN',
+              }).then(() => {
+                console.log('[BG] executeScript injected successfully');
+                sendResponse({ ok: true, status: 'downloading' });
+              }).catch((injErr: Error) => {
+                console.error('[BG] executeScript injection failed:', injErr.message);
+                sendResponse({ ok: false, error: injErr.message });
+                chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: injErr.message }).catch(() => {});
+              });
             } else {
               console.log('[BG] DO_DOWNLOAD_MUX delivered, resp:', resp);
               sendResponse({ ok: true, status: 'downloading' });
