@@ -126,29 +126,51 @@ function injectedDownloadAndMux(videoInfo: {
     for(const p of parts){out.set(new Uint8Array(p),o); o+=p.byteLength;} return out.buffer;
   }
 
-  // ===== Main =====
-  (async () => {
-    console.log('[MediaDL] injected downloadAndMux start:', videoInfo.filename);
+  // ===== Main (sync entry → async work via setTimeout to ensure sendMessage works) =====
+  const S = chrome.runtime.sendMessage;
+  console.log('[MediaDL] injected downloadAndMux entry:', videoInfo.filename);
+  S({ type: 'VIDEO_STATUS', status: 'downloading' });
+
+  async function doWork() {
     try {
-      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'downloading' });
       let result: ArrayBuffer;
       if (videoInfo.segments && videoInfo.segments.length > 0) {
+        console.log('[MediaDL] FLV path, segments:', videoInfo.segments.length);
         result = await fetchFlv(videoInfo.segments);
       } else if (videoInfo.audioUrl) {
-        const vr = await fetch(videoInfo.url); if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status);
-        const ar = await fetch(videoInfo.audioUrl); if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status);
-        chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'merging' });
+        console.log('[MediaDL] DASH path, fetching video:', videoInfo.url.slice(0,80));
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 60000); // 60s timeout
+        const vr = await fetch(videoInfo.url, { signal: ctrl.signal });
+        clearTimeout(t);
+        if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status+' '+vr.statusText);
+        console.log('[MediaDL] video fetched, size:', (vr.headers.get('content-length') || 'unknown'));
+        console.log('[MediaDL] fetching audio:', videoInfo.audioUrl.slice(0,80));
+        const t2 = setTimeout(() => ctrl.abort(), 60000);
+        const ar = await fetch(videoInfo.audioUrl, { signal: ctrl.signal });
+        clearTimeout(t2);
+        if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status+' '+ar.statusText);
+        console.log('[MediaDL] audio fetched, size:', (ar.headers.get('content-length') || 'unknown'));
+        S({ type: 'VIDEO_STATUS', status: 'merging' });
+        console.log('[MediaDL] muxing...');
         result = muxDash(await vr.arrayBuffer(), await ar.arrayBuffer());
+        console.log('[MediaDL] mux done, output:', (result.byteLength/1048576).toFixed(1)+'MB');
       } else { throw new Error('Not DASH or FLV'); }
       const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
-      chrome.runtime.sendMessage({ type: 'DOWNLOAD_VIDEO_DATA', data: Array.from(new Uint8Array(result)), filename: videoInfo.filename, mimeType: mime });
-      console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename, (result.byteLength/1048576).toFixed(1)+'MB');
+      const data = Array.from(new Uint8Array(result));
+      console.log('[MediaDL] sending DOWNLOAD_VIDEO_DATA, data length:', data.length);
+      S({ type: 'DOWNLOAD_VIDEO_DATA', data: data, filename: videoInfo.filename, mimeType: mime });
+      console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('[MediaDL] injected downloadAndMux error:', msg);
-      chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: msg });
+      S({ type: 'VIDEO_STATUS', status: 'error', error: msg });
     }
-  })();
+  }
+
+  // Use setTimeout(0) to break out of the executeScript call stack
+  // before starting the async fetch chain
+  setTimeout(() => doWork(), 0);
 }
 
 // --- Handle popup queries ---
