@@ -164,20 +164,14 @@ function injectedDownloadAndMux(videoInfo: {
         result = muxDash(await vr.arrayBuffer(), await ar.arrayBuffer());
         console.log('[MediaDL] mux done, output:', (result.byteLength/1048576).toFixed(1)+'MB');
       } else { throw new Error('Not DASH or FLV'); }
-      // Trigger download directly from ISOLATED world (SW has no URL.createObjectURL)
+      // Send blob URL to SW so it can use chrome.downloads.download (supports subdirs)
       const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
       const blob = new Blob([result], { type: mime });
       const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = videoInfo.filename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-      console.log('[MediaDL] download triggered:', videoInfo.filename);
-      S({ type: 'VIDEO_STATUS', status: 'complete' });
+      console.log('[MediaDL] sending blob URL to SW:', blobUrl.slice(0, 50), 'filename:', videoInfo.filename);
+      S({ type: 'VIDEO_BLOB_URL', blobUrl, filename: videoInfo.filename });
+      // Keep blob alive until SW downloads it
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
       console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -293,6 +287,27 @@ chrome.runtime.onMessage.addListener(
           });
         });
       }
+      return true;
+    }
+
+    // --- Blob URL from injected/content script (DASH/FLV result) ---
+    if (msg.type === 'VIDEO_BLOB_URL') {
+      const { blobUrl, filename } = msg as { type: string; blobUrl: string; filename: string };
+      console.log('[BG] VIDEO_BLOB_URL:', filename);
+      chrome.downloads.download({
+        url: blobUrl,
+        filename: filename.replace(/[\\:*?"<>|]/g, '_'),
+        saveAs: false,
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('[BG] blob download err:', chrome.runtime.lastError.message);
+          chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
+        } else {
+          console.log('[BG] blob download ok:', downloadId);
+          chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' }).catch(() => {});
+        }
+      });
+      sendResponse({ ok: true });
       return true;
     }
 

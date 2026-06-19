@@ -366,19 +366,12 @@ async function handleDownloadMux(videoInfo: {
       throw new Error('Not a DASH or FLV video — use direct download');
     }
 
-    // Trigger download directly from MAIN world (SW lacks URL.createObjectURL)
+    // Send blob URL to SW so it can use chrome.downloads.download (supports subdirs)
     const mimeType = videoInfo.extension === 'flv' ? 'video/x-flv' : 'video/mp4';
     const blob = new Blob([resultBuf], { type: mimeType });
     const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = videoInfo.filename;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'complete' });
+    chrome.runtime.sendMessage({ type: 'VIDEO_BLOB_URL', blobUrl, filename: videoInfo.filename });
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
     console.log('[MediaDL] downloadAndMux complete:', videoInfo.filename, `(${(resultBuf.byteLength / 1048576).toFixed(1)}MB)`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
