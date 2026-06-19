@@ -30,9 +30,9 @@ export function muxDash(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayBuff
   vFile.onReady = () => { vReady = true; };
   aFile.onReady = () => { aReady = true; };
 
-  vFile.appendBuffer(videoBuf);
+  vFile.appendBuffer(videoBuf as any);
   vFile.flush();
-  aFile.appendBuffer(audioBuf);
+  aFile.appendBuffer(audioBuf as any);
   aFile.flush();
 
   if (!vReady || !aReady) {
@@ -50,14 +50,14 @@ export function muxDash(videoBuf: ArrayBuffer, audioBuf: ArrayBuffer): ArrayBuff
   if (!aMoov) throw new Error('Audio m4s: missing moov');
 
   // Find trak boxes
-  const vTrak = vMoov.boxes.find((b: any) => b.type === 'trak');
-  const aTrak = aMoov.boxes.find((b: any) => b.type === 'trak');
+  const vTrak = (vMoov as any).boxes?.find((b: any) => b.type === 'trak');
+  const aTrak = (aMoov as any).boxes?.find((b: any) => b.type === 'trak');
   if (!vTrak) throw new Error('Video: missing trak');
   if (!aTrak) throw new Error('Audio: missing trak');
 
   // Find mvex boxes
-  const vMvex = vMoov.boxes.find((b: any) => b.type === 'mvex');
-  const aMvex = aMoov.boxes.find((b: any) => b.type === 'mvex');
+  const vMvex = (vMoov as any).boxes?.find((b: any) => b.type === 'mvex');
+  const aMvex = (aMoov as any).boxes?.find((b: any) => b.type === 'mvex');
 
   // Find trex in audio mvex
   let aTrex: any = null;

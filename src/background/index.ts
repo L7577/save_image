@@ -32,125 +32,6 @@ function isSimpleMp4(info: { segments?: string[]; audioUrl?: string }): boolean 
   return (!info.segments || info.segments.length === 0) && !info.audioUrl;
 }
 
-/**
- * Self-contained DASH/FLV download + mux function injected via executeScript.
- * MUST be fully self-contained (no external references) for serialization.
- */
-function injectedDownloadAndMux(videoInfo: {
-  url: string; audioUrl?: string; segments?: string[];
-  filename: string; extension: string;
-}, referer: string): void {
-  // ===== ISOBMFF utilities (inline) =====
-  interface BoxInfo { offset: number; size: number; type: string; headerSize: number; }
-  function rdU32(v: DataView, o: number): number { return v.getUint32(o, false); }
-  function rdBox(v: DataView, o: number): BoxInfo | null {
-    if (o + 8 > v.byteLength) return null;
-    let s = rdU32(v, o);
-    const t = String.fromCharCode(v.getUint8(o+4), v.getUint8(o+5), v.getUint8(o+6), v.getUint8(o+7));
-    let hs = 8;
-    if (s === 1) { if (o+16>v.byteLength) return null; s = rdU32(v,o+8)*4294967296+rdU32(v,o+12); hs=16; }
-    else if (s===0) s = v.byteLength - o;
-    return {offset:o,size:s,type:t,headerSize:hs};
-  }
-  function fndBox(v: DataView, start: number, typ: string, sz?: number): BoxInfo | null {
-    const end = sz!==undefined ? start+sz : v.byteLength;
-    let o = start;
-    while (o+8<=end) { const b = rdBox(v,o); if (!b||b.offset+b.size>end) break; if (b.type===typ) return b; o=b.offset+b.size; }
-    return null;
-  }
-  function extBox(buf: ArrayBuffer, b: BoxInfo): ArrayBuffer { return buf.slice(b.offset, b.offset+b.size); }
-  function rdTfdt(v: DataView, b: BoxInfo): number {
-    if (v.getUint8(b.offset+b.headerSize)===1) { const hi=rdU32(v,b.offset+b.headerSize+4),lo=rdU32(v,b.offset+b.headerSize+8); return hi*4294967296+lo; }
-    return rdU32(v,b.offset+b.headerSize+4);
-  }
-  function rdTkhd(v: DataView, b: BoxInfo): number { const ver=v.getUint8(b.offset+b.headerSize); const idO=b.offset+b.headerSize+4+(ver===1?16:8); return rdU32(v,idO); }
-  function remapID(buf: ArrayBuffer, oldId: number, newId: number): ArrayBuffer {
-    const view = new DataView(buf); const out = new Uint8Array(buf); const w = new DataView(out.buffer, out.byteOffset, out.byteLength);
-    function walk(start: number, size: number) {
-      let o=start; const end=start+size;
-      while (o+8<=end) { const b=rdBox(view,o); if(!b||b.offset+b.size>end) break;
-        const dOff=b.offset+b.headerSize;
-        if(b.type==='tkhd'){const ver=view.getUint8(dOff);const idOff=dOff+4+(ver===1?16:8);if(rdU32(view,idOff)===oldId) w.setUint32(idOff,newId,false);}
-        else if(b.type==='trex'||b.type==='tfhd'){if(rdU32(view,dOff+4)===oldId) w.setUint32(dOff+4,newId,false);}
-        if (['moov','trak','mdia','minf','stbl','mvex','moof','traf'].includes(b.type)) walk(b.offset+b.headerSize,b.size-b.headerSize);
-        o=b.offset+b.size; }
-    }
-    walk(0,buf.byteLength); return out.buffer;
-  }
-
-  function muxDash(vBuf: ArrayBuffer, aBuf: ArrayBuffer): never { throw new Error('unused'); } // dead code, kept for compilation
-  // ===== FLV concat =====
-  async function fetchFlv(urls: string[]): Promise<ArrayBuffer> {
-    const parts: ArrayBuffer[]=[];
-    for(let i=0;i<urls.length;i++){ let ok=false,le: Error|null=null;
-      for(let a=0;a<3;a++){try{const r=await fetch(urls[i]); if(!r.ok) throw new Error('HTTP '+r.status); parts.push(await r.arrayBuffer()); ok=true; break;}catch(e){le=e instanceof Error?e:new Error(String(e)); if(a<2) await new Promise(rs=>setTimeout(rs,1000));}}
-      if(!ok) throw new Error('FLV seg '+ (i+1)+'/'+urls.length+': '+le?.message); }
-    const ts=parts.reduce((s,p)=>s+p.byteLength,0); const out=new Uint8Array(ts); let o=0;
-    for(const p of parts){out.set(new Uint8Array(p),o); o+=p.byteLength;} return out.buffer;
-  }
-
-  // ===== Main =====
-  // NOTE: runs in ISOLATED world — chrome.runtime is available, but fetch
-  // needs explicit Referer header for Bilibili CDN auth (passed as arg).
-  const S = chrome.runtime.sendMessage.bind(chrome.runtime);
-  console.log('[MediaDL] injected downloadAndMux entry:', videoInfo.filename, 'referer:', referer.slice(0,60));
-  S({ type: 'VIDEO_STATUS', status: 'downloading' });
-
-  async function doWork() {
-    try {
-      let result: ArrayBuffer;
-      if (videoInfo.segments && videoInfo.segments.length > 0) {
-        console.log('[MediaDL] FLV path, segments:', videoInfo.segments.length);
-        result = await fetchFlv(videoInfo.segments);
-      } else if (videoInfo.audioUrl) {
-        // DASH: download video + audio as TWO separate playable files
-        const baseFn = videoInfo.filename.replace(/\.mp4$/i, '');
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 60000);
-        console.log('[MediaDL] fetching video m4s:', videoInfo.url.slice(0,80));
-        const vr = await fetch(videoInfo.url, { signal: ctrl.signal, headers: { 'Referer': referer } });
-        clearTimeout(t);
-        if(!vr.ok) throw new Error('Video fetch: HTTP '+vr.status);
-        const vBlob = new Blob([await vr.arrayBuffer()], { type: 'video/mp4' });
-        const vUrl = URL.createObjectURL(vBlob);
-        console.log('[MediaDL] video downloaded, sending to SW...');
-        S({ type: 'VIDEO_BLOB_URL', blobUrl: vUrl, filename: baseFn + ' [video].mp4' });
-        setTimeout(() => URL.revokeObjectURL(vUrl), 120000);
-
-        console.log('[MediaDL] fetching audio m4s:', videoInfo.audioUrl.slice(0,80));
-        const t3 = setTimeout(() => ctrl.abort(), 60000);
-        const ar = await fetch(videoInfo.audioUrl, { signal: ctrl.signal, headers: { 'Referer': referer } });
-        clearTimeout(t3);
-        if(!ar.ok) throw new Error('Audio fetch: HTTP '+ar.status);
-        const aBlob = new Blob([await ar.arrayBuffer()], { type: 'audio/mp4' });
-        const aUrl = URL.createObjectURL(aBlob);
-        console.log('[MediaDL] audio downloaded, sending to SW...');
-        S({ type: 'VIDEO_BLOB_URL', blobUrl: aUrl, filename: baseFn + ' [audio].m4a' });
-        setTimeout(() => URL.revokeObjectURL(aUrl), 120000);
-
-        S({ type: 'VIDEO_STATUS', status: 'complete' });
-        console.log('[MediaDL] DASH done: video + audio downloaded separately');
-        return;
-      } else { throw new Error('Not DASH or FLV'); }
-      // Send blob URL to SW so it can use chrome.downloads.download (supports subdirs)
-      const mime = videoInfo.extension==='flv'?'video/x-flv':'video/mp4';
-      const blob = new Blob([result], { type: mime });
-      const blobUrl = URL.createObjectURL(blob);
-      console.log('[MediaDL] sending blob URL to SW:', blobUrl.slice(0, 50), 'filename:', videoInfo.filename);
-      S({ type: 'VIDEO_BLOB_URL', blobUrl, filename: videoInfo.filename });
-      // Keep blob alive until SW downloads it
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
-      console.log('[MediaDL] injected downloadAndMux done:', videoInfo.filename);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.error('[MediaDL] injected downloadAndMux error:', msg);
-      S({ type: 'VIDEO_STATUS', status: 'error', error: msg });
-    }
-  }
-
-  // Defer async work so executeScript returns immediately
-  setTimeout(() => doWork(), 0);
-}
 
 // --- Handle popup queries ---
 chrome.runtime.onMessage.addListener(
@@ -226,63 +107,32 @@ chrome.runtime.onMessage.addListener(
           console.log('[BG] trying sendMessage to tab', tabId);
           chrome.tabs.sendMessage(tabId, payload, (resp) => {
             if (chrome.runtime.lastError) {
-              console.warn('[BG] sendMessage failed, injecting via executeScript:', chrome.runtime.lastError.message);
-              // Fallback: two-phase injection
-              // Phase 1: MAIN world — extract fresh CDN URLs from playinfo
-              // Phase 2: ISOLATED world — download+mux with fresh URLs
-              const pageUrl = tabs[0]?.url || 'https://www.bilibili.com';
-
-              // Helper: extract fresh URLs from page's playinfo (MAIN world)
-              function extractFreshUrls(args: { height: number }): { videoUrl: string; audioUrl: string } | null {
-                const w = window as any;
-                const pi = w.__mediaDownloaderPlayinfo || w.__playinfo__;
-                if (!pi?.data) return null;
-                const inner = pi.data;
-                const result = inner.result || inner;
-                const dash = inner.dash || result.dash;
-                const dv = (dash?.video || []) as any[];
-                const da = (dash?.audio || []) as any[];
-                if (!dv.length) return null;
-                const match = dv.find((vt: any) => (vt.height || 0) === args.height)
-                  || dv.reduce((best: any, cur: any) =>
-                    Math.abs((cur.height || 0) - args.height) < Math.abs((best.height || 0) - args.height) ? cur : best
-                  );
-                const bestAudio = da.find((a: any) => a.id === 30280) || da[0];
-                return {
-                  videoUrl: match?.baseUrl || match?.base_url || '',
-                  audioUrl: bestAudio?.baseUrl || bestAudio?.base_url || '',
-                };
+              console.warn('[BG] sendMessage failed, injecting content script file:', chrome.runtime.lastError.message);
+              // Inject the content script bundle (with mp4box muxer), then retry
+              const csFile = chrome.runtime.getManifest().content_scripts?.[0]?.js?.[0];
+              if (!csFile) {
+                console.error('[BG] could not find content script file in manifest');
+                sendResponse({ ok: false, error: 'Content script not found' });
+                return;
               }
-
               chrome.scripting.executeScript({
                 target: { tabId },
-                func: extractFreshUrls,
-                args: [{ height: videoInfo.height || 0 }],
+                files: [csFile],
                 world: 'MAIN',
-              }).then((mainResults) => {
-                const fresh = mainResults[0]?.result;
-                const videoUrl = fresh?.videoUrl || videoInfo.url;
-                const audioUrl = fresh?.audioUrl || videoInfo.audioUrl;
-                if (fresh) console.log('[BG] refreshed CDN URLs from MAIN world playinfo');
-                else console.warn('[BG] could not refresh URLs, using cached');
-
-                // Phase 2: ISOLATED world download
-                return chrome.scripting.executeScript({
-                  target: { tabId },
-                  func: injectedDownloadAndMux,
-                  args: [{
-                    url: videoUrl,
-                    audioUrl: audioUrl,
-                    segments: videoInfo.segments,
-                    filename: filename.replace(/[\\:*?"<>|]/g, '_'),
-                    extension: videoInfo.extension,
-                  }, pageUrl],
-                });
               }).then(() => {
-                console.log('[BG] executeScript injected successfully (ISOLATED world)');
-                sendResponse({ ok: true, status: 'downloading' });
+                console.log('[BG] content script injected, retrying sendMessage');
+                chrome.tabs.sendMessage(tabId, payload, (resp2) => {
+                  if (chrome.runtime.lastError) {
+                    console.error('[BG] retry also failed:', chrome.runtime.lastError.message);
+                    sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+                    chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: chrome.runtime.lastError.message }).catch(() => {});
+                  } else {
+                    console.log('[BG] retry sendMessage ok');
+                    sendResponse({ ok: true, status: 'downloading' });
+                  }
+                });
               }).catch((injErr: Error) => {
-                console.error('[BG] executeScript injection failed:', injErr.message);
+                console.error('[BG] content script injection failed:', injErr.message);
                 sendResponse({ ok: false, error: injErr.message });
                 chrome.runtime.sendMessage({ type: 'VIDEO_STATUS', status: 'error', error: injErr.message }).catch(() => {});
               });
